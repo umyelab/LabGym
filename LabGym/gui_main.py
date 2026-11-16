@@ -61,8 +61,8 @@ class CategorizerLibraryDialog(wx.Dialog):
 		super().__init__(parent, title='Categorizer Library',
 		                 style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER,
 		                 size=(1100, 620))
-		self._models_dir = models_dir
-		self._cats = []
+		self._library = categorizer_library.CategorizerLibrary(models_dir)
+		self._dvlc_names = []  # model names in list order, as last shown
 		self._build_ui()
 		self._refresh()
 		self.Centre()
@@ -102,7 +102,7 @@ class CategorizerLibraryDialog(wx.Dialog):
 		self._dvlc.Bind(wx.dataview.EVT_DATAVIEW_ITEM_VALUE_CHANGED,
 		                lambda _e: self._update_button_states())
 		self._dvlc.Bind(wx.dataview.EVT_DATAVIEW_SELECTION_CHANGED,
-		                lambda _e: (self._show_details(), self._update_button_states()))
+		                self._on_selection_changed)
 		list_col.Add(self._dvlc, 1, wx.EXPAND)
 
 		self._lbl_empty = wx.StaticText(self, label='No categorizers found.',
@@ -126,43 +126,43 @@ class CategorizerLibraryDialog(wx.Dialog):
 		self.SetSizer(vs)
 		self._update_button_states()
 
-	def _load_categorizers(self):
-		try:
-			return categorizer_library.discover_categorizers(self._models_dir)
-		except OSError:
-			logger.exception('cannot list models directory %r', self._models_dir)
-			return []
-
 	def _refresh(self, event=None, select_name=None):
 		"""Rescan the models folder, keeping (or moving to) a selection."""
-		if select_name is None:
-			selected = self._selected_categorizer()
-			select_name = selected.name if selected is not None else None
+		self._library.refresh(select_name)
+		self._populate()
+
+	def _populate(self):
+		"""Show the library's current models, keeping checked boxes by name."""
+		cats_before = self._dvlc_names
+		checked = {cats_before[i] for i in range(min(len(cats_before), self._dvlc.GetItemCount()))
+		           if self._dvlc.GetToggleValue(i, 0)}
 		self._dvlc.DeleteAllItems()
-		self._cats = self._load_categorizers()
-		if not self._cats:
+		cats = self._library.categorizers
+		self._dvlc_names = [cat.name for cat in cats]
+		if not cats:
 			self._dvlc.Hide()
 			self._lbl_empty.Show()
 		else:
 			self._lbl_empty.Hide()
 			self._dvlc.Show()
-			for cat in self._cats:
-				self._dvlc.AppendItem([False, *categorizer_library.list_row(cat)])
-			names = [cat.name for cat in self._cats]
-			if select_name in names:
-				self._dvlc.SelectRow(names.index(select_name))
+			for cat in cats:
+				self._dvlc.AppendItem([cat.name in checked, *categorizer_library.list_row(cat)])
+			selected = self._library.selected
+			if selected is not None:
+				self._dvlc.SelectRow(cats.index(selected))
 		self._show_details()
 		self._update_button_states()
 		self.Layout()
 
-	def _selected_categorizer(self):
+	def _on_selection_changed(self, event):
 		row = self._dvlc.GetSelectedRow()
-		if row == wx.NOT_FOUND or row >= len(self._cats):
-			return None
-		return self._cats[row]
+		names = self._dvlc_names
+		self._library.selected_name = names[row] if 0 <= row < len(names) else None
+		self._show_details()
+		self._update_button_states()
 
 	def _show_details(self):
-		cat = self._selected_categorizer()
+		cat = self._library.selected
 		if cat is None:
 			self._txt_details.SetValue('Select a Categorizer to see its details.')
 		else:
@@ -172,32 +172,47 @@ class CategorizerLibraryDialog(wx.Dialog):
 	def _on_refresh(self, event):
 		self._refresh()
 
-	def _get_checked_indices(self):
-		checked = []
-		for i in range(self._dvlc.GetItemCount()):
-			if self._dvlc.GetToggleValue(i, 0):
-				checked.append(i)
-		return checked
-
 	def _export_targets(self):
 		"""Checked models, or the selected model if none are checked."""
-		checked = [self._cats[i] for i in self._get_checked_indices()]
+		by_name = {cat.name: cat for cat in self._library.categorizers}
+		checked = [by_name[name] for i, name in enumerate(self._dvlc_names)
+		           if self._dvlc.GetToggleValue(i, 0) and name in by_name]
 		if checked:
 			return checked
-		selected = self._selected_categorizer()
+		selected = self._library.selected
 		return [selected] if selected is not None else []
 
 	def _update_button_states(self):
-		has_selection = self._selected_categorizer() is not None
+		has_selection = self._library.selected is not None
 		self._btn_reveal.Enable(has_selection)
 		self._btn_rename.Enable(has_selection)
 		self._btn_export.Enable(bool(self._export_targets()))
 
+	# Prompts passed to the library's workflows.
+
 	def _error(self, message, caption):
 		wx.MessageBox(message, caption, wx.OK | wx.ICON_ERROR, self)
 
+	def _ask_yes_no(self, message, caption, icon):
+		with wx.MessageDialog(self, message, caption,
+		                      wx.YES_NO | wx.NO_DEFAULT | icon) as dlg:
+			return dlg.ShowModal() == wx.ID_YES
+
+	def _choose_export_folder(self):
+		with wx.DirDialog(self, 'Select destination folder') as dlg:
+			if dlg.ShowModal() != wx.ID_OK:
+				return None
+			path = dlg.GetPath()
+		wx.BeginBusyCursor()  # copying starts next; ended in _on_export
+		return path
+
+	def _ask_name(self, current_name, suggestion):
+		with wx.TextEntryDialog(self, f'New name for "{current_name}":',
+		                        'Rename Categorizer', suggestion) as dlg:
+			return dlg.GetValue() if dlg.ShowModal() == wx.ID_OK else None
+
 	def _on_reveal(self, event):
-		cat = self._selected_categorizer()
+		cat = self._library.selected
 		if cat is None:
 			return
 		try:
@@ -206,77 +221,26 @@ class CategorizerLibraryDialog(wx.Dialog):
 			self._error(str(e), 'Reveal Location')
 
 	def _on_export(self, event):
-		cats = self._export_targets()
-		if not cats:
+		try:
+			result = self._library.export(
+				self._export_targets(),
+				confirm=lambda m: self._ask_yes_no(m, 'Export Incomplete Categorizers', wx.ICON_WARNING),
+				choose_destination=self._choose_export_folder)
+		finally:
+			if wx.IsBusy():
+				wx.EndBusyCursor()
+		if result is None:
 			return
-
-		incomplete = [cat for cat in cats if not cat.is_available]
-		if incomplete:
-			lines = [f'- {cat.name}: ' + '; '.join(cat.problems) for cat in incomplete]
-			message = ('These Categorizers are Incomplete and may not work when loaded:\n\n'
-			           + '\n'.join(lines)
-			           + '\n\nExport them anyway?')
-			with wx.MessageDialog(self, message, 'Export Incomplete Categorizers',
-			                      wx.YES_NO | wx.NO_DEFAULT | wx.ICON_WARNING) as dlg:
-				if dlg.ShowModal() != wx.ID_YES:
-					return
-
-		with wx.DirDialog(self, 'Select destination folder') as dlg:
-			if dlg.ShowModal() != wx.ID_OK:
-				return
-			dest = dlg.GetPath()
-
-		exported, failed = [], []
-		with wx.BusyCursor():
-			for cat in cats:
-				try:
-					exported.append(categorizer_library.export_categorizer(cat.path, dest))
-				except categorizer_library.LibraryActionError as e:
-					failed.append(f'- {cat.name}: {e}')
-
-		parts = []
-		if exported:
-			parts.append(f'Exported {len(exported)} to:\n' + '\n'.join(exported))
-		if failed:
-			parts.append(f'Not exported ({len(failed)}):\n' + '\n'.join(failed))
-		if not failed:
-			wx.MessageBox(parts[0], 'Export Complete', wx.OK | wx.ICON_INFORMATION, self)
-		else:
-			caption = 'Export Failed' if not exported else 'Export Partly Failed'
-			wx.MessageBox('\n\n'.join(parts), caption, wx.OK | wx.ICON_WARNING, self)
+		icon = wx.ICON_WARNING if result.failed else wx.ICON_INFORMATION
+		wx.MessageBox(result.summary(), result.caption, wx.OK | icon, self)
 
 	def _on_rename(self, event):
-		cat = self._selected_categorizer()
-		if cat is None:
-			return
-		new_name = cat.name
-		while True:
-			with wx.TextEntryDialog(self, f'New name for "{cat.name}":',
-			                        'Rename Categorizer', new_name) as dlg:
-				if dlg.ShowModal() != wx.ID_OK:
-					return
-				new_name = dlg.GetValue().strip()
-			problem = categorizer_library.validate_new_name(
-				self._models_dir, cat.name, new_name)
-			if problem is None:
-				break
-			self._error(problem, 'Rename Categorizer')
-
-		message = (f'Rename "{cat.name}" to "{new_name}"?\n\n'
-		           'Anything that refers to the old folder path, such as saved '
-		           'settings or scripts, will need to use the new name.')
-		with wx.MessageDialog(self, message, 'Confirm Rename',
-		                      wx.YES_NO | wx.NO_DEFAULT | wx.ICON_QUESTION) as dlg:
-			if dlg.ShowModal() != wx.ID_YES:
-				return
-
-		try:
-			categorizer_library.rename_categorizer(self._models_dir, cat.name, new_name)
-		except categorizer_library.LibraryActionError as e:
-			self._error(str(e), 'Rename Failed')
-			self._refresh()
-			return
-		self._refresh(select_name=new_name)
+		self._library.rename_selected(
+			ask_name=self._ask_name,
+			confirm=lambda m: self._ask_yes_no(m, 'Confirm Rename', wx.ICON_QUESTION),
+			show_error=lambda m: self._error(m, 'Rename Categorizer'))
+		# The library rescans itself after a rename attempt.
+		self._populate()
 
 
 class InitialPanel(wx.Panel):

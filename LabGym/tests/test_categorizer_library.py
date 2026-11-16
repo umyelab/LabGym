@@ -712,3 +712,257 @@ def test_reveal_location_without_file_manager(tmp_path, monkeypatch):
 	monkeypatch.setattr(cl.subprocess, 'Popen', missing)
 	with pytest.raises(cl.LibraryActionError, match='The location is:'):
 		cl.reveal_location(str(tmp_path))
+
+
+# Fix 1: exporting to a different Windows drive.
+
+import ntpath
+
+
+def test_is_within_windows_paths():
+	assert not cl.is_within(r'D:\exports', r'C:\models\m', ntpath)  # different drives
+	assert not cl.is_within('D:\\', r'C:\models\m', ntpath)
+	assert cl.is_within(r'C:\models\m', r'C:\models\m', ntpath)
+	assert cl.is_within(r'C:\models\m\variables', r'C:\models\m', ntpath)
+	assert cl.is_within(r'c:\MODELS\M\variables', r'C:\models\m', ntpath)  # case-insensitive
+	assert not cl.is_within(r'C:\models\m2', r'C:\models\m', ntpath)  # prefix, not inside
+	assert not cl.is_within(r'C:\models', r'C:\models\m', ntpath)
+
+
+def test_export_to_another_drive(tmp_path, monkeypatch):
+	# On Windows, commonpath raises ValueError for C:\ and D:\ paths.
+	# Simulate that here; the export must go ahead, not crash.
+	src = _make_model(tmp_path / 'models', 'm', params=COMBINED_PARAMS)
+	dest = tmp_path / 'other_drive'
+	dest.mkdir()
+
+	def different_drives(paths):
+		raise ValueError("Paths don't have the same drive")
+
+	monkeypatch.setattr(cl.os.path, 'commonpath', different_drives)
+	target = cl.export_categorizer(src, dest)
+	assert cl.read_categorizer(target).is_available
+
+
+# Workflows behind the library window (no GUI).
+
+class Prompts:
+	"""Scripted stand-ins for the window's dialogs; records each call."""
+
+	def __init__(self, names=(), confirm=True, dest=None):
+		self.names = list(names)
+		self.confirm_answer = confirm
+		self.dest = dest
+		self.calls = []
+
+	def ask_name(self, current, suggestion):
+		self.calls.append(('ask_name', current, suggestion))
+		return self.names.pop(0)
+
+	def confirm(self, message):
+		self.calls.append(('confirm', message))
+		return self.confirm_answer
+
+	def choose_destination(self):
+		self.calls.append(('choose_destination',))
+		return self.dest
+
+	def show_error(self, message):
+		self.calls.append(('show_error', message))
+
+	def kinds(self):
+		return [c[0] for c in self.calls]
+
+
+def _library(models_dir, select=None):
+	lib = cl.CategorizerLibrary(models_dir)
+	lib.refresh(select_name=select)
+	return lib
+
+
+# Fix 2: exporting an Incomplete model.
+
+def test_export_incomplete_warns_before_starting(tmp_path):
+	models = tmp_path / 'models'
+	_make_model(models, 'broken', params=PATTERN_PARAMS, weights=False)
+	dest = tmp_path / 'dest'
+	dest.mkdir()
+	lib = _library(models)
+	prompts = Prompts(confirm=False, dest=str(dest))
+
+	assert lib.export(lib.categorizers, prompts.confirm, prompts.choose_destination) is None
+	# warned first, then nothing else happened
+	assert prompts.kinds() == ['confirm']
+	message = prompts.calls[0][1]
+	assert 'broken: ' in message and 'saved_model.pb not found' in message
+	assert 'Export them anyway?' in message
+	assert os.listdir(dest) == []
+
+
+def test_export_incomplete_after_confirming(tmp_path):
+	models = tmp_path / 'models'
+	_make_model(models, 'broken', params=PATTERN_PARAMS, weights=False)
+	_make_model(models, 'good', params=ANIMATION_PARAMS)
+	dest = tmp_path / 'dest'
+	dest.mkdir()
+	lib = _library(models)
+	prompts = Prompts(confirm=True, dest=str(dest))
+
+	result = lib.export(lib.categorizers, prompts.confirm, prompts.choose_destination)
+	assert prompts.kinds() == ['confirm', 'choose_destination']
+	assert 'good' not in prompts.calls[0][1]  # only Incomplete models are listed
+	assert result.failed == []
+	assert sorted(os.listdir(dest)) == ['broken', 'good']
+	assert result.caption == 'Export Complete'
+
+
+def test_export_available_models_skip_warning(tmp_path):
+	models = tmp_path / 'models'
+	_make_model(models, 'good', params=PATTERN_PARAMS)
+	dest = tmp_path / 'dest'
+	dest.mkdir()
+	lib = _library(models)
+	prompts = Prompts(dest=str(dest))
+	lib.export(lib.categorizers, prompts.confirm, prompts.choose_destination)
+	assert prompts.kinds() == ['choose_destination']
+
+
+def test_export_reports_partial_failure(tmp_path):
+	models = tmp_path / 'models'
+	_make_model(models, 'a', params=PATTERN_PARAMS)
+	_make_model(models, 'b', params=PATTERN_PARAMS)
+	dest = tmp_path / 'dest'
+	(dest / 'b').mkdir(parents=True)
+	lib = _library(models)
+	prompts = Prompts(dest=str(dest))
+	result = lib.export(lib.categorizers, prompts.confirm, prompts.choose_destination)
+	assert result.exported == [str(dest / 'a')]
+	assert [name for name, _ in result.failed] == ['b']
+	assert result.caption == 'Export Partly Failed'
+	assert 'Not exported (1)' in result.summary()
+
+
+# Fix 3: cancelling Rename.
+
+def _state(lib, models_dir):
+	return (sorted(os.listdir(models_dir)),
+	        [c.name for c in lib.categorizers],
+	        lib.selected_name)
+
+
+def test_rename_cancel_at_name_prompt(tmp_path):
+	_make_model(tmp_path, 'a', params=PATTERN_PARAMS)
+	_make_model(tmp_path, 'b', params=PATTERN_PARAMS)
+	lib = _library(tmp_path, select='a')
+	before = _state(lib, tmp_path)
+	prompts = Prompts(names=[None])
+	assert lib.rename_selected(prompts.ask_name, prompts.confirm, prompts.show_error) is None
+	assert prompts.kinds() == ['ask_name']
+	assert _state(lib, tmp_path) == before
+
+
+def test_rename_cancel_at_confirmation(tmp_path):
+	_make_model(tmp_path, 'a', params=PATTERN_PARAMS)
+	lib = _library(tmp_path, select='a')
+	before = _state(lib, tmp_path)
+	prompts = Prompts(names=['renamed'], confirm=False)
+	assert lib.rename_selected(prompts.ask_name, prompts.confirm, prompts.show_error) is None
+	assert prompts.kinds() == ['ask_name', 'confirm']
+	assert _state(lib, tmp_path) == before
+
+
+def test_rename_cancel_after_invalid_name(tmp_path):
+	_make_model(tmp_path, 'a', params=PATTERN_PARAMS)
+	_make_model(tmp_path, 'b', params=PATTERN_PARAMS)
+	lib = _library(tmp_path, select='a')
+	before = _state(lib, tmp_path)
+	prompts = Prompts(names=['b', None])
+	assert lib.rename_selected(prompts.ask_name, prompts.confirm, prompts.show_error) is None
+	assert prompts.kinds() == ['ask_name', 'show_error', 'ask_name']
+	assert 'already exists' in prompts.calls[1][1]
+	assert prompts.calls[2][2] == 'b'  # the entry box reopens with what was typed
+	assert _state(lib, tmp_path) == before
+
+
+def test_rename_confirmed(tmp_path):
+	_make_model(tmp_path, 'a', params=PATTERN_PARAMS)
+	lib = _library(tmp_path, select='a')
+	prompts = Prompts(names=['  new name  '])
+	assert lib.rename_selected(prompts.ask_name, prompts.confirm, prompts.show_error) == 'new name'
+	assert 'Rename "a" to "new name"?' in prompts.calls[1][1]
+	assert _state(lib, tmp_path) == (['new name'], ['new name'], 'new name')
+
+
+def test_rename_failure_is_reported(tmp_path, monkeypatch):
+	_make_model(tmp_path, 'a', params=PATTERN_PARAMS)
+	lib = _library(tmp_path, select='a')
+
+	def locked(src, dst):
+		raise PermissionError(13, 'Permission denied')
+
+	monkeypatch.setattr(cl.os, 'rename', locked)
+	prompts = Prompts(names=['b'])
+	assert lib.rename_selected(prompts.ask_name, prompts.confirm, prompts.show_error) is None
+	assert prompts.kinds() == ['ask_name', 'confirm', 'show_error']
+	assert 'could not be renamed' in prompts.calls[2][1]
+	assert _state(lib, tmp_path) == (['a'], ['a'], 'a')
+
+
+# Fix 4: Refresh.
+
+def test_refresh_rescans_models_folder(tmp_path):
+	_make_model(tmp_path, 'a', params=PATTERN_PARAMS)
+	lib = _library(tmp_path)
+	assert [c.name for c in lib.categorizers] == ['a']
+
+	_make_model(tmp_path, 'b', params=PATTERN_PARAMS, weights=False)
+	shutil.rmtree(tmp_path / 'a')
+	lib.refresh()
+	assert [(c.name, c.status) for c in lib.categorizers] == [('b', cl.STATUS_INCOMPLETE)]
+
+
+def test_refresh_picks_up_changed_metadata(tmp_path):
+	_make_model(tmp_path, 'a', params=PATTERN_PARAMS, weights=False)
+	lib = _library(tmp_path, select='a')
+	assert not lib.selected.is_available
+	(tmp_path / 'a' / cl.SAVED_MODEL_FILENAME).write_bytes(b'')
+	(tmp_path / 'a' / cl.VARIABLES_DIRNAME).mkdir()
+	lib.refresh()
+	assert lib.selected.is_available
+
+
+def test_refresh_keeps_selection(tmp_path):
+	_make_model(tmp_path, 'b', params=PATTERN_PARAMS)
+	lib = _library(tmp_path, select='b')
+	_make_model(tmp_path, 'a', params=PATTERN_PARAMS)  # shifts 'b' down a row
+	lib.refresh()
+	assert lib.selected_name == 'b'
+	assert lib.selected.path == os.path.join(os.path.abspath(tmp_path), 'b')
+
+
+def test_refresh_clears_selection_when_model_is_gone(tmp_path):
+	_make_model(tmp_path, 'a', params=PATTERN_PARAMS)
+	_make_model(tmp_path, 'b', params=PATTERN_PARAMS)
+	lib = _library(tmp_path, select='a')
+	os.rename(tmp_path / 'a', tmp_path / 'renamed elsewhere')
+	lib.refresh()
+	assert lib.selected_name is None
+	assert lib.selected is None
+
+
+def test_refresh_after_rename_selects_new_name(tmp_path):
+	_make_model(tmp_path, 'a', params=PATTERN_PARAMS)
+	_make_model(tmp_path, 'm', params=PATTERN_PARAMS)
+	lib = _library(tmp_path, select='a')
+	prompts = Prompts(names=['z'])
+	lib.rename_selected(prompts.ask_name, prompts.confirm, prompts.show_error)
+	assert lib.selected_name == 'z'
+	lib.refresh()  # a later Refresh keeps it
+	assert lib.selected_name == 'z'
+	assert [c.name for c in lib.categorizers] == ['m', 'z']
+
+
+def test_refresh_with_missing_models_folder(tmp_path):
+	lib = cl.CategorizerLibrary(tmp_path / 'missing')
+	assert lib.refresh() == []
+	assert lib.selected is None

@@ -508,6 +508,21 @@ def rename_categorizer(models_dir, current_name, new_name) -> str:
 	return dst
 
 
+def is_within(path, folder, pathmod=os.path) -> bool:
+	"""True if path is folder itself or somewhere inside it.
+
+	Paths on different Windows drives (C:\\ and D:\\) are never inside
+	each other; commonpath raises ValueError for them.  pathmod lets
+	tests check Windows paths (ntpath) on any platform.
+	"""
+	path = pathmod.normcase(pathmod.normpath(path))
+	folder = pathmod.normcase(pathmod.normpath(folder))
+	try:
+		return pathmod.commonpath([path, folder]) == folder
+	except ValueError:
+		return False
+
+
 def export_categorizer(src_path, dest_dir) -> str:
 	"""Copy a model folder into dest_dir; return the new folder's path.
 
@@ -524,7 +539,7 @@ def export_categorizer(src_path, dest_dir) -> str:
 		raise LibraryActionError(f'"{name}" no longer exists. Refresh the library.')
 	if not os.path.isdir(dest_dir):
 		raise LibraryActionError(f'The destination folder does not exist: {dest_dir}')
-	if os.path.commonpath([src_path, dest_dir]) == src_path:
+	if is_within(dest_dir, src_path):
 		raise LibraryActionError(f'"{name}" cannot be exported into its own folder.')
 
 	def check_collision():
@@ -578,3 +593,126 @@ def reveal_location(path) -> None:
 		subprocess.Popen(reveal_command(path))
 	except OSError as e:
 		raise LibraryActionError(f'The file manager could not be opened ({e}). The location is:\n{path}') from None
+
+
+# The library window's state and workflows, without wx.  The window
+# passes in functions for its prompts, so the same flows can run from
+# another entry point and be tested without a GUI.
+
+@dataclasses.dataclass
+class ExportResult:
+	dest_dir: str
+	exported: list[str] = dataclasses.field(default_factory=list)
+	failed: list[tuple[str, str]] = dataclasses.field(default_factory=list)
+
+	@property
+	def caption(self) -> str:
+		if not self.failed:
+			return 'Export Complete'
+		return 'Export Partly Failed' if self.exported else 'Export Failed'
+
+	def summary(self) -> str:
+		parts = []
+		if self.exported:
+			parts.append(f'Exported {len(self.exported)} to:\n' + '\n'.join(self.exported))
+		if self.failed:
+			lines = [f'- {name}: {message}' for name, message in self.failed]
+			parts.append(f'Not exported ({len(self.failed)}):\n' + '\n'.join(lines))
+		return '\n\n'.join(parts)
+
+
+def incomplete_export_message(categorizers) -> str:
+	lines = [f'- {cat.name}: ' + '; '.join(cat.problems) for cat in categorizers]
+	return ('These Categorizers are Incomplete and may not work when loaded:\n\n'
+	        + '\n'.join(lines)
+	        + '\n\nExport them anyway?')
+
+
+def rename_confirm_message(current_name, new_name) -> str:
+	return (f'Rename "{current_name}" to "{new_name}"?\n\n'
+	        'Anything that refers to the old folder path, such as saved '
+	        'settings or scripts, will need to use the new name.')
+
+
+class CategorizerLibrary:
+	"""The models listed in the library window, and its file workflows."""
+
+	def __init__(self, models_dir):
+		self.models_dir = os.path.abspath(models_dir)
+		self.categorizers: list[CategorizerInfo] = []
+		self.selected_name: str | None = None
+
+	@property
+	def selected(self) -> CategorizerInfo | None:
+		return next((c for c in self.categorizers if c.name == self.selected_name), None)
+
+	def refresh(self, select_name=None) -> list[CategorizerInfo]:
+		"""Rescan the models folder.
+
+		Keeps the current selection, or moves it to select_name, if that
+		model is still there; otherwise nothing is selected.
+		"""
+		if select_name is not None:
+			self.selected_name = select_name
+		try:
+			self.categorizers = discover_categorizers(self.models_dir)
+		except OSError:
+			logger.exception('cannot list models directory %r', self.models_dir)
+			self.categorizers = []
+		if self.selected is None:
+			self.selected_name = None
+		return self.categorizers
+
+	def export(self, categorizers, confirm, choose_destination) -> ExportResult | None:
+		"""Export categorizers; return None if the user cancels.
+
+		confirm(message) -> bool is asked first if any are Incomplete.
+		choose_destination() -> folder path, or None to cancel.
+		"""
+		if not categorizers:
+			return None
+		incomplete = [cat for cat in categorizers if not cat.is_available]
+		if incomplete and not confirm(incomplete_export_message(incomplete)):
+			return None
+		dest_dir = choose_destination()
+		if not dest_dir:
+			return None
+		result = ExportResult(dest_dir)
+		for cat in categorizers:
+			try:
+				result.exported.append(export_categorizer(cat.path, dest_dir))
+			except LibraryActionError as e:
+				result.failed.append((cat.name, str(e)))
+		return result
+
+	def rename_selected(self, ask_name, confirm, show_error) -> str | None:
+		"""Rename the selected model; return the new name, or None.
+
+		ask_name(current_name, suggestion) -> new name, or None to cancel;
+		asked again after show_error(message) until the name is valid.
+		confirm(message) -> bool is asked before renaming.  The library
+		is refreshed afterwards with the renamed model selected.
+		"""
+		cat = self.selected
+		if cat is None:
+			return None
+		new_name = cat.name
+		while True:
+			new_name = ask_name(cat.name, new_name)
+			if new_name is None:
+				return None
+			new_name = new_name.strip()
+			problem = validate_new_name(self.models_dir, cat.name, new_name)
+			if problem is None:
+				break
+			show_error(problem)
+		if not confirm(rename_confirm_message(cat.name, new_name)):
+			return None
+		try:
+			rename_categorizer(self.models_dir, cat.name, new_name)
+		except LibraryActionError as e:
+			show_error(str(e))
+			self.refresh()
+			return None
+		self.refresh(select_name=new_name)
+		return new_name
