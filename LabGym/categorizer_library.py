@@ -523,6 +523,23 @@ def is_within(path, folder, pathmod=os.path) -> bool:
 		return False
 
 
+def _copy_errors_text(error, src_path):
+	"""Short text for a shutil.Error from copytree.
+
+	Its args hold (source, destination, reason) for every file that
+	failed; show the first file relative to the model, plus a count.
+	"""
+	failures = error.args[0] if error.args and isinstance(error.args[0], list) else []
+	if not failures or len(failures[0]) != 3:
+		return str(error)
+	src, _dst, reason = failures[0]
+	reason = str(reason).split(': ')[0]  # drop the repeated path
+	text = f'{os.path.relpath(src, src_path)}: {reason}'
+	if len(failures) > 1:
+		text += f'; and {len(failures) - 1} more'
+	return text
+
+
 def export_categorizer(src_path, dest_dir) -> str:
 	"""Copy a model folder into dest_dir; return the new folder's path.
 
@@ -567,7 +584,10 @@ def export_categorizer(src_path, dest_dir) -> str:
 		os.rename(staged, target)
 	except LibraryActionError:
 		raise
-	except (OSError, shutil.Error) as e:
+	except shutil.Error as e:
+		raise LibraryActionError(
+			f'"{name}" could not be exported; nothing was kept ({_copy_errors_text(e, src_path)}).') from None
+	except OSError as e:
 		raise LibraryActionError(f'"{name}" could not be exported; nothing was kept ({e}).') from None
 	finally:
 		shutil.rmtree(staging, ignore_errors=True)

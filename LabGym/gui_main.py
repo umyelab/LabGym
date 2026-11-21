@@ -55,6 +55,19 @@ from LabGym import selftest
 
 
 
+def open_categorizer_library(parent):
+	"""Show the Categorizer Library for the configured models folder.
+
+	Every entry point calls this, so they all open the same library.
+	The first release has one entry point, in the Training Module.
+	"""
+	from LabGym import config
+	models_dir=config.get_config()['models']
+	dlg=CategorizerLibraryDialog(parent,models_dir)
+	dlg.ShowModal()
+	dlg.Destroy()
+
+
 class CategorizerLibraryDialog(wx.Dialog):
 
 	def __init__(self, parent, models_dir):
@@ -475,11 +488,7 @@ class PanelLv1_TrainingModule(wx.Panel):
 
 	def open_categorizer_library(self,event):
 		"""Open the Categorizer Library dialog."""
-		from LabGym import config
-		models_dir=config.get_config()['models']
-		dlg=CategorizerLibraryDialog(self,models_dir)
-		dlg.ShowModal()
-		dlg.Destroy()
+		open_categorizer_library(self)
 
 
 class PanelLv1_AnalysisModule(wx.Panel):

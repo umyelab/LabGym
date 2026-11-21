@@ -966,3 +966,24 @@ def test_refresh_with_missing_models_folder(tmp_path):
 	lib = cl.CategorizerLibrary(tmp_path / 'missing')
 	assert lib.refresh() == []
 	assert lib.selected is None
+
+
+def test_failed_copy_message_is_short(tmp_path, monkeypatch):
+	src = _make_model(tmp_path / 'models', 'm', params=PATTERN_PARAMS)
+	dest = tmp_path / 'dest'
+	dest.mkdir()
+	bad = str(src / 'variables' / 'variables.data')
+
+	def partial_copy(s, d, *args, **kwargs):
+		raise shutil.Error([
+			(bad, d + '/variables/variables.data', f"[Errno 13] Permission denied: '{bad}'"),
+			(bad + '2', d + '/variables/variables.data2', '[Errno 5] Input/output error'),
+		])
+
+	monkeypatch.setattr(cl.shutil, 'copytree', partial_copy)
+	with pytest.raises(cl.LibraryActionError) as e:
+		cl.export_categorizer(src, dest)
+	assert str(e.value) == (
+		'"m" could not be exported; nothing was kept '
+		f'({os.path.join("variables", "variables.data")}: [Errno 13] Permission denied; and 1 more).')
+	assert os.listdir(dest) == []
