@@ -75,7 +75,8 @@ class CategorizerLibraryDialog(wx.Dialog):
 		                 style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER,
 		                 size=(1100, 620))
 		self._library = categorizer_library.CategorizerLibrary(models_dir)
-		self._dvlc_names = []  # model names in list order, as last shown
+		self._dvlc_names = []  # model names of the rows currently in the list
+		self._populating = False  # list events are ignored while rows are rebuilt
 		self._build_ui()
 		self._refresh()
 		self.Centre()
@@ -113,7 +114,7 @@ class CategorizerLibraryDialog(wx.Dialog):
 		self._dvlc.AppendTextColumn('Behavior mode', width=130)
 		self._dvlc.AppendTextColumn('Status', width=85)
 		self._dvlc.Bind(wx.dataview.EVT_DATAVIEW_ITEM_VALUE_CHANGED,
-		                lambda _e: self._update_button_states())
+		                self._on_value_changed)
 		self._dvlc.Bind(wx.dataview.EVT_DATAVIEW_SELECTION_CHANGED,
 		                self._on_selection_changed)
 		list_col.Add(self._dvlc, 1, wx.EXPAND)
@@ -145,33 +146,56 @@ class CategorizerLibraryDialog(wx.Dialog):
 		self._populate()
 
 	def _populate(self):
-		"""Show the library's current models, keeping checked boxes by name."""
-		cats_before = self._dvlc_names
-		checked = {cats_before[i] for i in range(min(len(cats_before), self._dvlc.GetItemCount()))
+		"""Show the library's current models, keeping checked boxes by name.
+
+		Deleting and appending rows can fire selection and value-changed
+		events on some platforms (macOS in particular).  Those events are
+		ignored until the rebuild is finished, and _dvlc_names is only
+		replaced once its rows exist, so nothing reads a row that is not
+		there yet; on macOS that crashes the process.
+		"""
+		checked = {name for i, name in enumerate(self._visible_names())
 		           if self._dvlc.GetToggleValue(i, 0)}
-		self._dvlc.DeleteAllItems()
 		cats = self._library.categorizers
-		self._dvlc_names = [cat.name for cat in cats]
-		if not cats:
-			self._dvlc.Hide()
-			self._lbl_empty.Show()
-		else:
-			self._lbl_empty.Hide()
-			self._dvlc.Show()
+		selected = self._library.selected
+
+		self._populating = True
+		self.Freeze()
+		try:
+			self._dvlc.UnselectAll()
+			self._dvlc.DeleteAllItems()
+			self._dvlc_names = []
 			for cat in cats:
 				self._dvlc.AppendItem([cat.name in checked, *categorizer_library.list_row(cat)])
-			selected = self._library.selected
+			self._dvlc_names = [cat.name for cat in cats]
 			if selected is not None:
 				self._dvlc.SelectRow(cats.index(selected))
+			self._dvlc.Show(bool(cats))
+			self._lbl_empty.Show(not cats)
+			self.Layout()
+		finally:
+			self.Thaw()
+			self._populating = False
+
 		self._show_details()
 		self._update_button_states()
-		self.Layout()
+
+	def _visible_names(self):
+		"""Model names of the rows that exist in the list right now."""
+		return self._dvlc_names[:self._dvlc.GetItemCount()]
 
 	def _on_selection_changed(self, event):
+		if self._populating:
+			return
 		row = self._dvlc.GetSelectedRow()
-		names = self._dvlc_names
+		names = self._visible_names()
 		self._library.selected_name = names[row] if 0 <= row < len(names) else None
 		self._show_details()
+		self._update_button_states()
+
+	def _on_value_changed(self, event):
+		if self._populating:
+			return
 		self._update_button_states()
 
 	def _show_details(self):
@@ -188,7 +212,7 @@ class CategorizerLibraryDialog(wx.Dialog):
 	def _export_targets(self):
 		"""Checked models, or the selected model if none are checked."""
 		by_name = {cat.name: cat for cat in self._library.categorizers}
-		checked = [by_name[name] for i, name in enumerate(self._dvlc_names)
+		checked = [by_name[name] for i, name in enumerate(self._visible_names())
 		           if self._dvlc.GetToggleValue(i, 0) and name in by_name]
 		if checked:
 			return checked
