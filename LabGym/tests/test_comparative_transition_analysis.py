@@ -917,7 +917,9 @@ from unittest.mock import Mock
 import pandas as pd
 import pytest
 
-pytest.importorskip('wx')
+from LabGym import mywx  # noqa: F401  # patch wx.App before any import of wx
+import wx  # noqa: F401
+
 from LabGym import gui_analyzer as gui
 from LabGym import comparative_transition_analysis as backend
 

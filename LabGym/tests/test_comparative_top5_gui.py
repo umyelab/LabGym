@@ -5,7 +5,9 @@ from unittest.mock import Mock
 import pandas as pd
 import pytest
 
-wx = pytest.importorskip('wx')
+from LabGym import mywx  # noqa: F401  # patch wx.App before any import of wx
+import wx
+
 from LabGym import gui_analyzer as gui
 from LabGym import comparative_transition_analysis as backend
 
@@ -59,7 +61,10 @@ def comparison_for_confirm_refresh():
 def wx_app():
     app = wx.App(False)
     yield app
-    app.Destroy()
+    wx.CallAfter(app.ExitMainLoop)
+    app.MainLoop()
+    del app
+    wx.App._instance = None
 
 
 @pytest.mark.parametrize('a,b,expected', [

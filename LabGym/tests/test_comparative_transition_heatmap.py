@@ -113,7 +113,7 @@ def test_png_export_and_no_mutation(comparison, tmp_path):
 def test_gui_confirmation_preserves_c4(comparison, tmp_path, monkeypatch, confirmed):
     """Exercise the actual confirmation handler without opening a window."""
     from types import SimpleNamespace
-    pytest.importorskip('wx')
+    from LabGym import mywx  # noqa: F401  # patch wx.App before any import of wx
     import wx
     import wx.grid
     from LabGym import gui_analyzer as gui
