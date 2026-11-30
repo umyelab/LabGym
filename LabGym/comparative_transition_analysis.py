@@ -256,9 +256,7 @@ def build_transition_dataset(
     }
 
     if len(groups) != 2:
-        raise ValueError(
-            "First version requires exactly two groups"
-        )
+        raise ValueError(SUPPORTED_EXPERIMENTAL_DESIGN)
 
     expected = set(recordings[0]["behaviors"])
     excluded = set(recordings[0].get("excluded", ()))
