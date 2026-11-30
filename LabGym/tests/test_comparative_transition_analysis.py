@@ -757,6 +757,19 @@ def test_low_support_is_exported_with_reason(tmp_path):
     assert len(pd.read_csv(tmp_path/'two_group_permutation_statistics.csv')) == 1
 
 
+def test_statistics_exports_include_experimental_design(tmp_path):
+    result = m.build_two_group_statistics(
+        sample(), [('walk', 'rest')], output_folder=tmp_path
+    )
+    assert result['experimental_design'] == m.SUPPORTED_EXPERIMENTAL_DESIGN
+    assert (result['results']['experimental_design'] == m.SUPPORTED_EXPERIMENTAL_DESIGN).all()
+    assert (result['per_animal_values']['experimental_design'] == m.SUPPORTED_EXPERIMENTAL_DESIGN).all()
+    stats = pd.read_csv(tmp_path / 'two_group_permutation_statistics.csv')
+    animals = pd.read_csv(tmp_path / 'two_group_selected_per_animal_values.csv')
+    assert (stats['experimental_design'] == m.SUPPORTED_EXPERIMENTAL_DESIGN).all()
+    assert (animals['experimental_design'] == m.SUPPORTED_EXPERIMENTAL_DESIGN).all()
+
+
 def test_observed_zero_is_valid_and_undefined_is_excluded():
     c = sample(a=(0,0,0,0,0,np.nan), b=(0,)*5)
     result = m.build_two_group_statistics(c, [('walk','rest')])

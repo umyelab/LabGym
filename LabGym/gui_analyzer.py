@@ -2302,9 +2302,12 @@ class PanelLv2_ComparativeTransitionAnalysis(wx.Panel):
         self.display_window()
 
     def display_window(self):
+        from .comparative_transition_analysis import SUPPORTED_EXPERIMENTAL_DESIGN
         layout = wx.BoxSizer(wx.VERTICAL)
         layout.Add(wx.StaticText(self, label='Comparative Transition Analysis — Group A vs Group B'),
                    0, wx.ALL, 12)
+        self.design_limit_label = wx.StaticText(self, label=SUPPORTED_EXPERIMENTAL_DESIGN)
+        layout.Add(self.design_limit_label, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 12)
         layout.Add(wx.StaticText(self, label='Setup Comparison'), 0, wx.ALL, 8)
         self.folder_labels = []
         for index, name in enumerate(('A', 'B')):

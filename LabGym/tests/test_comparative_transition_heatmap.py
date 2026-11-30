@@ -1,4 +1,4 @@
-"""Focused C6 tests for confirmation-annotated heatmap exports."""
+"""Confirmation-annotated comparative transition heatmap exports."""
 from unittest.mock import Mock
 
 import numpy as np
@@ -110,7 +110,7 @@ def test_png_export_and_no_mutation(comparison, tmp_path):
 
 
 @pytest.mark.parametrize('confirmed', [False, True])
-def test_gui_confirmation_preserves_c4(comparison, tmp_path, monkeypatch, confirmed):
+def test_gui_confirmation_preserves_comparison_state(comparison, tmp_path, monkeypatch, confirmed):
     """Exercise the actual confirmation handler without opening a window."""
     from types import SimpleNamespace
     from LabGym import mywx  # noqa: F401  # patch wx.App before any import of wx

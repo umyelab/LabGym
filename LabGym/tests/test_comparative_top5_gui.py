@@ -67,6 +67,13 @@ def wx_app():
     wx.App._instance = None
 
 
+def test_panel_shows_supported_experimental_design(wx_app):
+    frame = wx.Frame(None)
+    panel = gui.PanelLv2_ComparativeTransitionAnalysis(frame)
+    assert panel.design_limit_label.GetLabel() == backend.SUPPORTED_EXPERIMENTAL_DESIGN
+    frame.Destroy()
+
+
 @pytest.mark.parametrize('a,b,expected', [
     ([.9, .8, .7, .6, .5], [.8, .7, .6, .5, .4], '5. S4 → T: 0.5000'),
     ([.2, 0.0], [.3], 'Only 2 defined transitions available (fewer than 5).'),
