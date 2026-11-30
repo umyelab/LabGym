@@ -176,3 +176,170 @@ def test_gui_confirmation_preserves_c4(comparison, tmp_path, monkeypatch, confir
         exporter.assert_not_called()
         assert 'No transitions confirmed' in summary.value
         assert not destination.exists()
+
+
+def _stale_confirmation_outputs(folder):
+    names = [
+        'group_top_5_transitions.csv',
+        'group_1_top_5_transitions.csv',
+        'group_2_top_5_transitions.csv',
+        'selected_transition_heatmaps.png',
+        'two_group_permutation_statistics.csv',
+        'two_group_selected_per_animal_values.csv',
+    ]
+    paths = {name: folder / name for name in names}
+    for path in paths.values():
+        path.write_text('stale', encoding='utf-8')
+    return paths
+
+
+def _mock_select_transitions_dialog(monkeypatch, wx, result):
+    dialog = Mock()
+    dialog.ShowModal.return_value = result
+    for name in ('BoxSizer', 'StaticText', 'Notebook', 'Panel', 'Button',
+                 'StdDialogButtonSizer'):
+        monkeypatch.setattr(wx, name, Mock())
+    monkeypatch.setattr(wx, 'Dialog', Mock(return_value=dialog))
+    monkeypatch.setattr(wx.grid, 'Grid', Mock())
+    return dialog
+
+
+def test_empty_confirmation_removes_heatmap_top5_and_stats(
+    comparison, tmp_path, monkeypatch,
+):
+    """Done with no selection deletes prior confirmation-bound outputs."""
+    from types import SimpleNamespace
+    from LabGym import mywx  # noqa: F401
+    import wx
+    import wx.grid
+    from LabGym import gui_analyzer as gui
+
+    behaviors, matrices, pairs = comparison
+    a, b, diff = [matrix for _, matrix in matrices]
+    data = dict(
+        behaviors=behaviors, groups=('A', 'B'),
+        probability_matrices={'A': a, 'B': b}, difference_matrix=diff,
+        signed_differences=pd.DataFrame(
+            pairs, columns=['source_behavior', 'target_behavior']
+        ),
+    )
+    paths = _stale_confirmation_outputs(tmp_path)
+    dialog = _mock_select_transitions_dialog(monkeypatch, wx, wx.ID_OK)
+    summary = SimpleNamespace(value='')
+    summary.SetValue = lambda value: setattr(summary, 'value', value)
+    summary.AppendText = lambda value: setattr(summary, 'value', summary.value + value)
+    fake = SimpleNamespace(
+        comparison=data,
+        confirmed_pairs=(),  # dialog starts empty → Done confirms empty
+        output_folder=str(tmp_path),
+        statistics_summary={'stale': True},
+        summary=summary,
+        selection_label=Mock(),
+        update_actions=Mock(),
+        run_statistics=Mock(),
+    )
+    gui.PanelLv2_ComparativeTransitionAnalysis.select_transitions(fake, None)
+    assert fake.confirmed_pairs == ()
+    assert fake.statistics_summary is None
+    assert 'No transitions confirmed' in summary.value
+    for path in paths.values():
+        assert not path.exists(), path.name
+    dialog.Destroy.assert_called_once()
+
+
+def test_changed_confirmation_removes_stale_statistics_csvs(
+    comparison, tmp_path, monkeypatch,
+):
+    """Done with a selection clears stats CSVs that belonged to the prior run."""
+    from types import SimpleNamespace
+    from LabGym import mywx  # noqa: F401
+    import wx
+    import wx.grid
+    from LabGym import gui_analyzer as gui
+    from LabGym import comparative_transition_heatmap as heatmap
+
+    behaviors, matrices, pairs = comparison
+    a, b, diff = [matrix for _, matrix in matrices]
+    data = dict(
+        behaviors=behaviors, groups=('A', 'B'),
+        probability_matrices={'A': a, 'B': b}, difference_matrix=diff,
+        signed_differences=pd.DataFrame(
+            pairs, columns=['source_behavior', 'target_behavior']
+        ),
+    )
+    paths = _stale_confirmation_outputs(tmp_path)
+    ranked = pd.DataFrame({'group': ['A', 'B']})
+    monkeypatch.setattr(gui, 'confirmed_group_top_transitions', Mock(return_value=ranked))
+    monkeypatch.setattr(gui, 'format_comparative_top_transitions', Mock(return_value='Top 5'))
+    dialog = _mock_select_transitions_dialog(monkeypatch, wx, wx.ID_OK)
+    exporter = Mock(return_value=tmp_path / 'selected_transition_heatmaps.png')
+    monkeypatch.setattr(heatmap, 'export_comparative_transition_heatmap', exporter)
+    monkeypatch.setattr(gui, 'export_comparative_transition_heatmap', exporter, raising=False)
+    summary = SimpleNamespace(value='')
+    summary.SetValue = lambda value: setattr(summary, 'value', value)
+    summary.AppendText = lambda value: setattr(summary, 'value', summary.value + value)
+    prior_pairs = tuple(sorted(pairs))
+    fake = SimpleNamespace(
+        comparison=data,
+        confirmed_pairs=prior_pairs,
+        output_folder=str(tmp_path),
+        statistics_summary={'stale': True},
+        summary=summary,
+        selection_label=Mock(),
+        update_actions=Mock(),
+        run_statistics=Mock(),
+    )
+    gui.PanelLv2_ComparativeTransitionAnalysis.select_transitions(fake, None)
+    assert fake.confirmed_pairs == prior_pairs
+    assert fake.statistics_summary is None
+    assert not paths['two_group_permutation_statistics.csv'].exists()
+    assert not paths['two_group_selected_per_animal_values.csv'].exists()
+    assert paths['group_top_5_transitions.csv'].exists()
+    exporter.assert_called_once()
+    dialog.Destroy.assert_called_once()
+
+
+def test_cancel_preserves_confirmation_and_output_files(
+    comparison, tmp_path, monkeypatch,
+):
+    """Cancel leaves confirmed pairs and every confirmation-bound file untouched."""
+    from types import SimpleNamespace
+    from LabGym import mywx  # noqa: F401
+    import wx
+    import wx.grid
+    from LabGym import gui_analyzer as gui
+
+    behaviors, matrices, pairs = comparison
+    a, b, diff = [matrix for _, matrix in matrices]
+    data = dict(
+        behaviors=behaviors, groups=('A', 'B'),
+        probability_matrices={'A': a, 'B': b}, difference_matrix=diff,
+        signed_differences=pd.DataFrame(
+            pairs, columns=['source_behavior', 'target_behavior']
+        ),
+    )
+    paths = _stale_confirmation_outputs(tmp_path)
+    before = {name: path.read_text(encoding='utf-8') for name, path in paths.items()}
+    dialog = _mock_select_transitions_dialog(monkeypatch, wx, wx.ID_CANCEL)
+    prior_pairs = tuple(sorted(pairs))
+    prior_stats = {'keep': True}
+    fake = SimpleNamespace(
+        comparison=data,
+        confirmed_pairs=prior_pairs,
+        output_folder=str(tmp_path),
+        statistics_summary=prior_stats,
+        summary=Mock(),
+        selection_label=Mock(),
+        update_actions=Mock(),
+        run_statistics=Mock(),
+    )
+    gui.PanelLv2_ComparativeTransitionAnalysis.select_transitions(fake, None)
+    assert fake.confirmed_pairs == prior_pairs
+    assert fake.statistics_summary is prior_stats
+    fake.selection_label.SetLabel.assert_called_with(
+        'Selection not confirmed; previous selection preserved.'
+    )
+    for name, path in paths.items():
+        assert path.exists()
+        assert path.read_text(encoding='utf-8') == before[name]
+    dialog.Destroy.assert_called_once()
