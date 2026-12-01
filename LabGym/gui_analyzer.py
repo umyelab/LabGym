@@ -2302,9 +2302,12 @@ class PanelLv2_ComparativeTransitionAnalysis(wx.Panel):
         self.display_window()
 
     def display_window(self):
+        from .comparative_transition_analysis import SUPPORTED_EXPERIMENTAL_DESIGN
         layout = wx.BoxSizer(wx.VERTICAL)
         layout.Add(wx.StaticText(self, label='Comparative Transition Analysis — Group A vs Group B'),
                    0, wx.ALL, 12)
+        self.design_limit_label = wx.StaticText(self, label=SUPPORTED_EXPERIMENTAL_DESIGN)
+        layout.Add(self.design_limit_label, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 12)
         layout.Add(wx.StaticText(self, label='Setup Comparison'), 0, wx.ALL, 8)
         self.folder_labels = []
         for index, name in enumerate(('A', 'B')):
@@ -2551,6 +2554,24 @@ class PanelLv2_ComparativeTransitionAnalysis(wx.Panel):
             self.confirmed_pairs = tuple(sorted(selected))
             self.statistics_summary = None
 
+            # Keep disk outputs aligned with the confirmed selection. Any Done
+            # clears stats CSVs (in-memory summary was just invalidated). Empty
+            # confirmation also clears prior Top 5 CSVs and heatmap.
+            if self.output_folder:
+                stale = [
+                    'two_group_permutation_statistics.csv',
+                    'two_group_selected_per_animal_values.csv',
+                ]
+                if not self.confirmed_pairs:
+                    stale.extend((
+                        'group_top_5_transitions.csv',
+                        'group_1_top_5_transitions.csv',
+                        'group_2_top_5_transitions.csv',
+                        'selected_transition_heatmaps.png',
+                    ))
+                for filename in stale:
+                    (Path(self.output_folder) / filename).unlink(missing_ok=True)
+
             if self.confirmed_pairs:
                 from .comparative_transition_analysis import top_group_transitions
                 ranked = confirmed_group_top_transitions(self.comparison, self.confirmed_pairs)
@@ -2576,13 +2597,6 @@ class PanelLv2_ComparativeTransitionAnalysis(wx.Panel):
                 self.summary.SetValue(
                     'No transitions confirmed. Select transitions to generate Top 5 summaries.'
                 )
-                if self.output_folder:
-                    for filename in (
-                        'group_top_5_transitions.csv',
-                        'group_1_top_5_transitions.csv',
-                        'group_2_top_5_transitions.csv',
-                    ):
-                        (Path(self.output_folder) / filename).unlink(missing_ok=True)
             
             if self.confirmed_pairs and self.output_folder:
                 try:

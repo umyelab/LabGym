@@ -15,6 +15,11 @@ IDENTITY = [
     "animal_id",
 ]
 
+SUPPORTED_EXPERIMENTAL_DESIGN = (
+    "This workflow compares exactly two independent groups. "
+    "Paired, repeated-measures, longitudinal, and multi-group analyses are not supported."
+)
+
 
 # ============================================================
 # — INPUTS AND TRANSITION COUNTS
@@ -251,9 +256,7 @@ def build_transition_dataset(
     }
 
     if len(groups) != 2:
-        raise ValueError(
-            "First version requires exactly two groups"
-        )
+        raise ValueError(SUPPORTED_EXPERIMENTAL_DESIGN)
 
     expected = set(recordings[0]["behaviors"])
     excluded = set(recordings[0].get("excluded", ()))
@@ -1465,173 +1468,6 @@ def plot_comparison_matrices(
     return fig
 
 
-# ============================================================
-# — INTERACTIVE TRANSITION MATRIX
-# ============================================================
-
-def launch_transition_selector(comparison):
-    """Open an interactive matrix for selecting directed transitions.
-
-    Click a cell to select or deselect its directed edge.
-    Blue cells indicate selected transitions.
-
-    Returns:
-        figure, selected_pairs
-
-    Requires an interactive Matplotlib backend.
-    """
-    import matplotlib.pyplot as plt
-    from matplotlib.widgets import Button
-    from matplotlib.patches import Rectangle
-
-    alphabet = comparison["behaviors"]
-
-    diff = comparison["signed_differences"]
-
-    available = set(
-        zip(
-            diff["source_behavior"],
-            diff["target_behavior"],
-        )
-    )
-
-    selected = set()
-
-    fig, ax = plt.subplots(
-        figsize=(
-            max(6, len(alphabet) * 0.75 + 2),
-            max(5, len(alphabet) * 0.75 + 2),
-        )
-    )
-
-    fig._transition_selector_confirmed = False
-    fig.subplots_adjust(bottom=0.29)
-
-    ax.set_xlim(
-        -0.5,
-        len(alphabet) - 0.5,
-    )
-
-    ax.set_ylim(
-        len(alphabet) - 0.5,
-        -0.5,
-    )
-
-    ax.set_xticks(
-        range(len(alphabet)),
-        alphabet,
-        rotation=45,
-        ha="right",
-    )
-
-    ax.set_yticks(
-        range(len(alphabet)),
-        alphabet,
-    )
-
-    ax.set_xlabel(
-        "Target behavior (click a cell)"
-    )
-    ax.set_ylabel("Source behavior")
-    ax.set_title("Select directed transitions")
-
-    patches = {}
-
-    for r, source in enumerate(alphabet):
-        for c, target in enumerate(alphabet):
-            pair = (source, target)
-
-            color = (
-                "white"
-                if pair in available
-                else "#dddddd"
-            )
-
-            patch = Rectangle(
-                (c - 0.5, r - 0.5),
-                1,
-                1,
-                facecolor=color,
-                edgecolor="#999999",
-            )
-
-            ax.add_patch(patch)
-            patches[pair] = patch
-
-    confirmation = fig.text(0.04, 0.13, "Selected transitions: none", fontsize=9, va="top")
-
-    def click(event):
-        if (
-            event.inaxes is not ax
-            or event.xdata is None
-            or event.ydata is None
-        ):
-            return
-
-        c = int(round(event.xdata))
-        r = int(round(event.ydata))
-
-        if not (
-            0 <= r < len(alphabet)
-            and 0 <= c < len(alphabet)
-        ):
-            return
-
-        pair = (
-            alphabet[r],
-            alphabet[c],
-        )
-
-        if pair not in available:
-            return
-
-        if pair in selected:
-            selected.remove(pair)
-        else:
-            selected.add(pair)
-
-        patches[pair].set_facecolor(
-            "#4da6ff"
-            if pair in selected
-            else "white"
-        )
-
-        names = transition_confirmation_list(comparison, sorted(selected))["transition"].tolist()
-        confirmation.set_text("Selected transitions: " + (", ".join(names) if names else "none"))
-        fig.canvas.draw_idle()
-
-    fig.canvas.mpl_connect(
-        "button_press_event",
-        click,
-    )
-
-    done_ax = fig.add_axes([
-        0.78, 0.03, 0.16, 0.07
-    ])
-
-    done_button = Button(
-        done_ax,
-        "Done",
-    )
-
-    def done(_event):
-        fig._transition_selector_confirmed = True
-        plt.close(fig)
-
-    done_button.on_clicked(done)
-
-    # Keep a reference so the widget is not garbage-collected.
-    fig._transition_selector_button = done_button
-
-    plt.show()
-
-    return fig, selected
-
-
-# ============================================================
-#
-# ============================================================
-
 def build_comparative_analysis(
     recordings,
     output_folder=None,
@@ -1921,7 +1757,8 @@ def build_two_group_statistics(
                "testable": not bool(reason), "non_testable_reason": reason,
                "p_raw": np.nan, "p_holm": np.nan, "significant_holm": None,
                "alpha": alpha, "test_type": "not_testable", "permutation_count": 0,
-               "seed": np.nan, "warnings": "; ".join(warnings)}
+               "seed": np.nan, "warnings": "; ".join(warnings),
+               "experimental_design": SUPPORTED_EXPERIMENTAL_DESIGN}
         if "incompatible_fps_for_switching_rate" in reason:
             for key in ("mean_a", "mean_b", "mean_difference_a_minus_b", "cliffs_delta_a_vs_b"):
                 row[key] = np.nan
@@ -1944,9 +1781,14 @@ def build_two_group_statistics(
         # Keep non-testable significance genuinely missing, not False.
         result["significant_holm"] = result["significant_holm"].astype(object)
         result.loc[~eligible, "significant_holm"] = None
+    else:
+        result["experimental_design"] = pd.Series(dtype=object)
     animals = pd.concat(animal_rows, ignore_index=True) if animal_rows else pd.DataFrame()
+    animals = animals.copy()
+    animals["experimental_design"] = SUPPORTED_EXPERIMENTAL_DESIGN
     output = {"results": result, "per_animal_values": animals,
-              "groups": groups, "alpha": alpha, "random_seed": int(seed)}
+              "groups": groups, "alpha": alpha, "random_seed": int(seed),
+              "experimental_design": SUPPORTED_EXPERIMENTAL_DESIGN}
     if output_folder is not None:
         folder = Path(output_folder)
         folder.mkdir(parents=True, exist_ok=True)

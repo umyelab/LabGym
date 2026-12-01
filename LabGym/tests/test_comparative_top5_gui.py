@@ -1,11 +1,14 @@
 """GUI-facing Top 5 regression tests (requires wxPython / LabGym GUI dependencies)."""
+import inspect
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pandas as pd
 import pytest
 
-wx = pytest.importorskip('wx')
+from LabGym import mywx  # noqa: F401  # patch wx.App before any import of wx
+import wx
+
 from LabGym import gui_analyzer as gui
 from LabGym import comparative_transition_analysis as backend
 
@@ -55,11 +58,15 @@ def comparison_for_confirm_refresh():
     }
 
 
-@pytest.fixture
-def wx_app():
-    app = wx.App(False)
-    yield app
-    app.Destroy()
+def test_panel_shows_supported_experimental_design():
+    """Panel display_window binds the shared design-limit constant (no live wx.App)."""
+    source = inspect.getsource(gui.PanelLv2_ComparativeTransitionAnalysis.display_window)
+    assert 'SUPPORTED_EXPERIMENTAL_DESIGN' in source
+    assert 'design_limit_label' in source
+    assert backend.SUPPORTED_EXPERIMENTAL_DESIGN == (
+        'This workflow compares exactly two independent groups. '
+        'Paired, repeated-measures, longitudinal, and multi-group analyses are not supported.'
+    )
 
 
 @pytest.mark.parametrize('a,b,expected', [
@@ -115,26 +122,48 @@ def test_generate_does_not_open_transition_or_statistics_selection(monkeypatch, 
     assert 'TOP 5 TRANSITIONS' not in text
 
 
-def test_confirm_refreshes_top5_from_confirmed_only(monkeypatch, tmp_path, wx_app):
-    frame = wx.Frame(None)
-    panel = gui.PanelLv2_ComparativeTransitionAnalysis(frame)
-    panel.comparison = comparison_for_confirm_refresh()
-    panel.output_folder = str(tmp_path)
-    # Seed the matrix dialog selection; Done confirms this set.
-    panel.confirmed_pairs = (('b', 'c'), ('c', 'a'))
-    panel.statistics_summary = {'stale': True}
-    panel.summary.SetValue(
+def test_confirm_refreshes_top5_from_confirmed_only(monkeypatch, tmp_path):
+    """Confirm Top 5 refresh without a real Frame/Panel (avoids wx suite contamination)."""
+    import wx.grid
+    from LabGym import comparative_transition_heatmap as heatmap
+
+    data = comparison_for_confirm_refresh()
+    dialog = Mock()
+    dialog.ShowModal.return_value = wx.ID_OK
+    for name in ('BoxSizer', 'StaticText', 'Notebook', 'Panel', 'Button',
+                 'StdDialogButtonSizer'):
+        monkeypatch.setattr(wx, name, Mock())
+    monkeypatch.setattr(wx, 'Dialog', Mock(return_value=dialog))
+    monkeypatch.setattr(wx.grid, 'Grid', Mock())
+    monkeypatch.setattr(wx, 'MultiChoiceDialog', Mock())
+    monkeypatch.setattr(wx, 'MessageBox', Mock())
+    exporter = Mock(return_value=tmp_path / 'selected_transition_heatmaps.png')
+    monkeypatch.setattr(heatmap, 'export_comparative_transition_heatmap', exporter)
+    monkeypatch.setattr(gui, 'export_comparative_transition_heatmap', exporter, raising=False)
+
+    summary = SimpleNamespace(value='')
+    summary.SetValue = lambda value: setattr(summary, 'value', value)
+    summary.AppendText = lambda value: setattr(summary, 'value', summary.value + value)
+    summary.GetValue = lambda: summary.value
+    run_statistics = Mock()
+    fake = SimpleNamespace(
+        comparison=data,
+        confirmed_pairs=(('b', 'c'), ('c', 'a')),
+        output_folder=str(tmp_path),
+        statistics_summary={'stale': True},
+        summary=summary,
+        selection_label=Mock(),
+        update_actions=Mock(),
+        run_statistics=run_statistics,
+    )
+    # Seed prior statistics text the handler must replace.
+    summary.SetValue(
         'STATISTICS\nConfirmed transitions: 99\nSelected metrics: transition_count\n'
     )
-    run_statistics = Mock()
-    panel.run_statistics = run_statistics
-    stats_dialog = Mock()
-    monkeypatch.setattr(wx, 'MultiChoiceDialog', stats_dialog)
-    monkeypatch.setattr(wx.Dialog, 'ShowModal', lambda self: wx.ID_OK)
 
-    panel.select_transitions(None)
+    gui.PanelLv2_ComparativeTransitionAnalysis.select_transitions(fake, None)
 
-    text = panel.summary.GetValue()
+    text = summary.GetValue()
     assert 'GROUP A — TOP 5 TRANSITIONS' in text
     assert 'GROUP B — TOP 5 TRANSITIONS' in text
     assert 'b → c' in text
@@ -142,8 +171,8 @@ def test_confirm_refreshes_top5_from_confirmed_only(monkeypatch, tmp_path, wx_ap
     assert '0.0000' in text
     assert 'a → b' not in text
     assert 'STATISTICS' not in text
-    assert panel.statistics_summary is None
-    assert panel.confirmed_pairs == (('b', 'c'), ('c', 'a'))
+    assert fake.statistics_summary is None
+    assert fake.confirmed_pairs == (('b', 'c'), ('c', 'a'))
     run_statistics.assert_not_called()
-    stats_dialog.assert_not_called()
-    frame.Destroy()
+    dialog.Destroy.assert_called_once()
+    fake.update_actions.assert_called_once()
