@@ -135,7 +135,9 @@ def get_config_file(config_path):
     Returns:
         str: the real path to the config file.
     """
-    cfg_file = os.path.join(os.path.dirname(__file__), "configs", config_path)
+    cfg_file = os.path.normpath(
+        os.path.join(os.path.dirname(__file__), "configs", config_path)
+    )
     if not os.path.exists(cfg_file):
         raise RuntimeError("{} not available in Model Zoo!".format(config_path))
     return cfg_file
