@@ -25,6 +25,8 @@ from pathlib import Path
 from tkinter import dialog
 import numpy as np
 
+from LabGym.comparative_transition_heatmap import export_comparative_transition_heatmap
+
 # Log the load of this module (by the module loader, on first import).
 # Intentionally positioning these statements before other imports, against the
 # guidance of PEP-8, to log the load before other imports log messages.
@@ -2221,3 +2223,497 @@ class PanelLv2_StateTransitionMap(wx.Panel):
 				'Error',
 				wx.OK|wx.ICON_ERROR
 			)
+
+def format_comparative_top_transitions(top_transitions_by_group, groups=('A', 'B'), limit=5):
+    """Format descriptive group rankings without triggering interactive statistics."""
+    lines = []
+    for group in groups:
+        lines.append(f'GROUP {group} — TOP {limit} TRANSITIONS')
+        subset = top_transitions_by_group[group].head(limit)
+        if subset.empty:
+            lines.append('No defined transitions available.')
+        elif len(subset) < limit:
+            lines.append(f'Only {len(subset)} defined transitions available (fewer than {limit}).')
+        for row in subset.itertuples():
+            lines.append(
+                f'{row.rank}. {row.source_behavior} → {row.target_behavior}: '
+                f'{row.mean_transition_probability:.4f}'
+            )
+        lines.append('')
+    return '\n'.join(lines)
+
+
+def confirmed_group_top_transitions(comparison, confirmed_pairs, limit=5):
+    """Rank only user-confirmed directed edges, independently within each group."""
+    from .comparative_transition_analysis import top_group_transitions
+
+    groups = tuple(comparison.get('groups', ('A', 'B')))
+    selected = set(map(tuple, confirmed_pairs or ()))
+    summary = comparison['transition_summary']
+    mask = [
+        (source, target) in selected
+        for source, target in zip(summary['source_behavior'], summary['target_behavior'])
+    ]
+    return top_group_transitions(summary.loc[mask], groups, top_n=limit)
+
+
+def format_per_animal_transition_details(comparison, pair):
+    """Include recording provenance and all available measurement traceability."""
+    from .comparative_transition_analysis import selected_per_animal_values
+
+    subset = selected_per_animal_values(comparison, [pair])
+    preferred = (
+        'group', 'source_recording', 'species', 'animal_id',
+        'source_behavior', 'target_behavior', 'transition_probability',
+        'transition_count', 'switching_rate_per_1000_frames',
+        'fps', 'fps_source',
+    )
+    columns = [name for name in preferred if name in subset.columns]
+    columns += [name for name in subset.columns if name not in columns]
+    if subset.empty:
+        return 'No per-animal measurements available for this transition.'
+    return subset[columns].to_string(index=False)
+
+
+class PanelLv2_ComparativeTransitionAnalysis(wx.Panel):
+    """Two-group comparison with explicit transition confirmation and statistics."""
+
+    TRANSITION_METRICS = (
+        ('Transition probability', 'transition_probability'),
+        ('Transition count', 'transition_count'),
+    )
+    BEHAVIOR_METRICS = (
+        ('Mean bout duration (seconds)', 'mean_bout_duration_seconds'),
+        ('Median bout duration (seconds)', 'median_bout_duration_seconds'),
+    )
+
+    ANIMAL_METRICS = (
+        ('Switching rate per 1000 frames', 'switching_rate_per_1000_frames'),
+    )
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.group_folders = [None, None]
+        self.output_folder = None
+        self.comparison = None
+        self.confirmed_pairs = None
+        self.statistics_summary = None
+        self.difference_direction = "A-B"
+        self.display_window()
+
+    def display_window(self):
+        from .comparative_transition_analysis import SUPPORTED_EXPERIMENTAL_DESIGN
+        layout = wx.BoxSizer(wx.VERTICAL)
+        layout.Add(wx.StaticText(self, label='Comparative Transition Analysis — Group A vs Group B'),
+                   0, wx.ALL, 12)
+        self.design_limit_label = wx.StaticText(self, label=SUPPORTED_EXPERIMENTAL_DESIGN)
+        layout.Add(self.design_limit_label, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 12)
+        layout.Add(wx.StaticText(self, label='Setup Comparison'), 0, wx.ALL, 8)
+        self.folder_labels = []
+        for index, name in enumerate(('A', 'B')):
+            line = wx.BoxSizer(wx.HORIZONTAL)
+            button = wx.Button(self, label=f'Select Group {name}\nrecordings folder', size=(300, 40))
+            button.Bind(wx.EVT_BUTTON, lambda event, i=index: self.select_group(i))
+            label = wx.StaticText(self, label='None.')
+            self.folder_labels.append(label)
+            line.Add(button, 0, wx.ALL, 8)
+            line.Add(label, 1, wx.ALIGN_CENTER_VERTICAL | wx.ALL, 8)
+            layout.Add(line, 0, wx.EXPAND)
+        layout.Add(wx.StaticText(self, label='Behavior names (comma-separated; identical for both groups):'),
+                   0, wx.ALL, 8)
+        self.behaviors_input = wx.TextCtrl(self)
+        self.behaviors_input.Bind(wx.EVT_TEXT, self.invalidate_comparison)
+        layout.Add(self.behaviors_input, 0, wx.EXPAND | wx.LEFT | wx.RIGHT, 8)
+        line = wx.BoxSizer(wx.HORIZONTAL)
+        button = wx.Button(self, label='Select output\nfolder', size=(300, 40))
+        button.Bind(wx.EVT_BUTTON, self.select_output)
+        self.output_label = wx.StaticText(self, label='None.')
+        line.Add(button, 0, wx.ALL, 8)
+        line.Add(self.output_label, 1, wx.ALIGN_CENTER_VERTICAL | wx.ALL, 8)
+        layout.Add(line, 0, wx.EXPAND)
+
+        direction_row = wx.BoxSizer(wx.HORIZONTAL)
+        direction_row.Add(wx.StaticText(self, label='Difference direction:'), 0, wx.ALL, 8)
+        self.direction_choice = wx.Choice(self, choices=['Group A - Group B', 'Group B - Group A'])
+        self.direction_choice.SetSelection(0)
+        self.direction_choice.Bind(wx.EVT_CHOICE, self.change_difference_direction)
+        direction_row.Add(self.direction_choice, 0, wx.ALL, 8)
+        layout.Add(direction_row, 0, wx.EXPAND)
+
+        # Comparison and transition selection are separate from statistical testing.
+        comparison_actions = wx.BoxSizer(wx.HORIZONTAL)
+        self.generate_button = wx.Button(self, label='Generate comparison', size=(260, 40))
+        self.generate_button.Bind(wx.EVT_BUTTON, self.generate)
+        self.select_button = wx.Button(self, label='Select and confirm transitions', size=(260, 40))
+        self.select_button.Bind(wx.EVT_BUTTON, self.select_transitions)
+        for button in (self.generate_button, self.select_button):
+            comparison_actions.Add(button, 0, wx.ALL, 5)
+        layout.Add(comparison_actions, 0, wx.LEFT | wx.RIGHT | wx.TOP, 5)
+
+        layout.Add(wx.StaticText(self, label='Select Statistics'), 0, wx.LEFT | wx.TOP, 10)
+        self.stats_button = wx.Button(self, label='Select statistics and run', size=(260, 40))
+        self.stats_button.Bind(wx.EVT_BUTTON, self.run_statistics)
+        layout.Add(self.stats_button, 0, wx.LEFT | wx.TOP | wx.BOTTOM, 10)
+        self.selection_label = wx.StaticText(self, label='Generate a comparison to enable transition selection.')
+        layout.Add(self.selection_label, 0, wx.ALL, 8)
+        self.summary = wx.TextCtrl(self, style=wx.TE_MULTILINE | wx.TE_READONLY)
+        layout.Add(self.summary, 1, wx.EXPAND | wx.ALL, 8)
+        self.SetSizer(layout)
+        self.update_actions()
+
+    def update_actions(self):
+        self.select_button.Enable(self.comparison is not None)
+        self.stats_button.Enable(bool(self.confirmed_pairs))
+
+    def invalidate_comparison(self, event=None):
+        self.comparison = None
+        self.confirmed_pairs = None
+        self.statistics_summary = None
+        self.summary.SetValue('')
+        self.selection_label.SetLabel('Generate a comparison to enable transition selection.')
+        self.update_actions()
+
+    def select_group(self, index):
+        dialog = wx.DirDialog(self, f'Select folder containing Group {"AB"[index]} recording subfolders')
+        try:
+            if dialog.ShowModal() == wx.ID_OK:
+                self.group_folders[index] = dialog.GetPath()
+                self.folder_labels[index].SetLabel(self.group_folders[index])
+                self.invalidate_comparison()
+        finally:
+            dialog.Destroy()
+
+    def select_output(self, event):
+        dialog = wx.DirDialog(self, 'Select output folder')
+        try:
+            if dialog.ShowModal() == wx.ID_OK:
+                self.output_folder = dialog.GetPath()
+                self.output_label.SetLabel(self.output_folder)
+                self.invalidate_comparison()
+        finally:
+            dialog.Destroy()
+
+    def generate(self, event):
+        from .comparative_transition_analysis import build_comparative_analysis, _workbooks
+        if not all(self.group_folders) or not self.output_folder:
+            wx.MessageBox('Select both group folders and an output folder.', 'Missing input', wx.OK | wx.ICON_ERROR)
+            return
+        behaviors = [x.strip() for x in self.behaviors_input.GetValue().split(',') if x.strip()]
+        if len(behaviors) < 2 or len(behaviors) != len(set(behaviors)):
+            wx.MessageBox('Enter at least two distinct behavior names.', 'Invalid behaviors', wx.OK | wx.ICON_ERROR)
+            return
+        self.invalidate_comparison()
+        try:
+            recordings = []
+            for group, root in zip(('A', 'B'), self.group_folders):
+                root = Path(root)
+                folders = ([root] if _workbooks(root) else
+                           sorted(x for x in root.iterdir() if x.is_dir() and _workbooks(x)))
+                if not folders:
+                    raise ValueError(f'No event-probability workbooks found for Group {group}: {root}')
+                recordings.extend(dict(folder=str(folder), group=group, behaviors=behaviors, excluded=[])
+                                  for folder in folders)
+            comparison = build_comparative_analysis(
+                recordings, output_folder=self.output_folder,
+                group_order=('A', 'B'), behavior_order=behaviors,
+                export_top_transitions=False,
+                difference_direction=getattr(self, "difference_direction", "A-B"))
+            self.comparison = comparison
+            lines = ['Comparison generated. Select and confirm transitions to view Group A and Group B Top 5 rankings.']
+            lines.append(f'Comparison CSV results saved in: {self.output_folder}')
+            self.summary.SetValue('\n'.join(lines))
+            self.selection_label.SetLabel('Comparison ready. Select transitions in the matrix and click Done.')
+        except Exception as exc:
+            wx.MessageBox(f'Comparative analysis failed:\n{exc}', 'Error', wx.OK | wx.ICON_ERROR)
+        finally:
+            self.update_actions()
+
+    def select_transitions(self, event):
+        """Show all three comparison matrices and confirm selected directed edges."""
+        import wx.grid as gridlib
+        import pandas as pd
+
+        if self.comparison is None:
+            return
+
+        comparison = self.comparison
+        behaviors = list(comparison['behaviors'])
+        matrices = [
+            ('Group A', comparison['probability_matrices']['A']),
+            ('Group B', comparison['probability_matrices']['B']),
+            (f"Difference ({comparison.get('difference_direction_label', 'A - B')})", comparison['difference_matrix']),
+        ]
+        available = set(zip(
+            comparison['signed_differences']['source_behavior'],
+            comparison['signed_differences']['target_behavior'],
+        ))
+        selected = set(self.confirmed_pairs or ())
+        dialog = wx.Dialog(
+            self, title='Select and Confirm Transitions',
+            size=(min(1050, max(680, len(behaviors) * 95 + 250)), 690),
+            style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER,
+        )
+        root = wx.BoxSizer(wx.VERTICAL)
+        instructions = wx.StaticText(
+            dialog, label='Click cells in any matrix to select directed transitions. '
+                          'Rows = source; columns = target. Double-click for per-animal values.'
+        )
+        root.Add(instructions, 0, wx.EXPAND | wx.ALL, 10)
+        notebook = wx.Notebook(dialog)
+        grids = []
+
+        def update_selection_label():
+            if selected:
+                labels = [f'{a} → {b}' for a, b in sorted(selected)]
+                selection_label.SetLabel(f'{len(labels)} selected: ' + ', '.join(labels))
+            else:
+                selection_label.SetLabel('No transitions selected')
+            for grid in grids:
+                for row, source in enumerate(behaviors):
+                    for col, target in enumerate(behaviors):
+                        pair = (source, target)
+                        if pair in selected:
+                            color = wx.Colour(115, 185, 255)
+                        elif pair not in available:
+                            color = wx.Colour(230, 230, 230)
+                        else:
+                            color = wx.WHITE
+                        grid.SetCellBackgroundColour(row, col, color)
+                grid.ForceRefresh()
+
+        def show_animal_values(pair):
+            body = format_per_animal_transition_details(comparison, pair)
+            detail = wx.Dialog(dialog, title=f'Per-animal: {pair[0]} → {pair[1]}',
+                               size=(720, 430), style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER)
+            detail_sizer = wx.BoxSizer(wx.VERTICAL)
+            text = wx.TextCtrl(detail, value=body, style=wx.TE_MULTILINE | wx.TE_READONLY | wx.HSCROLL)
+            detail_sizer.Add(text, 1, wx.EXPAND | wx.ALL, 10)
+            close_button = wx.Button(detail, wx.ID_OK, 'Close')
+            detail_sizer.Add(close_button, 0, wx.ALIGN_RIGHT | wx.ALL, 10)
+            detail.SetSizer(detail_sizer)
+            detail.ShowModal()
+            detail.Destroy()
+
+        for title, matrix in matrices:
+            page = wx.Panel(notebook)
+            page_sizer = wx.BoxSizer(wx.VERTICAL)
+            grid = gridlib.Grid(page)
+            grid.CreateGrid(len(behaviors), len(behaviors))
+            grid.EnableEditing(False)
+            grid.SetRowLabelSize(max(110, max(map(len, behaviors)) * 9))
+            grid.SetColLabelSize(50)
+            grid.SetDefaultColSize(88, resizeExistingCols=True)
+            for index, name in enumerate(behaviors):
+                grid.SetRowLabelValue(index, name)
+                grid.SetColLabelValue(index, name)
+            for row, source in enumerate(behaviors):
+                for col, target in enumerate(behaviors):
+                    value = matrix.loc[source, target]
+                    grid.SetCellValue(row, col, '' if pd.isna(value) else f'{value:.4f}')
+                    grid.SetCellAlignment(row, col, wx.ALIGN_CENTRE, wx.ALIGN_CENTRE)
+
+            def on_click(evt):
+                pair = (behaviors[evt.GetRow()], behaviors[evt.GetCol()])
+                if pair in available:
+                    if pair in selected:
+                        selected.remove(pair)
+                    else:
+                        selected.add(pair)
+                    update_selection_label()
+                evt.Skip()
+
+            def on_double_click(evt):
+                pair = (behaviors[evt.GetRow()], behaviors[evt.GetCol()])
+                if pair in available:
+                    show_animal_values(pair)
+                evt.Skip()
+
+            grid.Bind(gridlib.EVT_GRID_CELL_LEFT_CLICK, on_click)
+            grid.Bind(gridlib.EVT_GRID_CELL_LEFT_DCLICK, on_double_click)
+            page_sizer.Add(grid, 1, wx.EXPAND | wx.ALL, 6)
+            page.SetSizer(page_sizer)
+            notebook.AddPage(page, title)
+            grids.append(grid)
+
+        root.Add(notebook, 1, wx.EXPAND | wx.LEFT | wx.RIGHT, 10)
+        selection_label = wx.StaticText(dialog, label='')
+        root.Add(selection_label, 0, wx.EXPAND | wx.ALL, 10)
+        buttons = wx.StdDialogButtonSizer()
+        confirm = wx.Button(dialog, wx.ID_OK, 'Done — Confirm Selection')
+        cancel = wx.Button(dialog, wx.ID_CANCEL, 'Cancel')
+        buttons.AddButton(confirm)
+        buttons.AddButton(cancel)
+        buttons.Realize()
+        root.Add(buttons, 0, wx.ALIGN_RIGHT | wx.ALL, 10)
+        dialog.SetSizer(root)
+        update_selection_label()
+        try:
+            if dialog.ShowModal() != wx.ID_OK:
+                self.selection_label.SetLabel('Selection not confirmed; previous selection preserved.')
+                return
+            self.confirmed_pairs = tuple(sorted(selected))
+            self.statistics_summary = None
+
+            # Keep disk outputs aligned with the confirmed selection. Any Done
+            # clears stats CSVs (in-memory summary was just invalidated). Empty
+            # confirmation also clears prior Top 5 CSVs and heatmap.
+            if self.output_folder:
+                stale = [
+                    'two_group_permutation_statistics.csv',
+                    'two_group_selected_per_animal_values.csv',
+                ]
+                if not self.confirmed_pairs:
+                    stale.extend((
+                        'group_top_5_transitions.csv',
+                        'group_1_top_5_transitions.csv',
+                        'group_2_top_5_transitions.csv',
+                        'selected_transition_heatmaps.png',
+                    ))
+                for filename in stale:
+                    (Path(self.output_folder) / filename).unlink(missing_ok=True)
+
+            if self.confirmed_pairs:
+                from .comparative_transition_analysis import top_group_transitions
+                ranked = confirmed_group_top_transitions(self.comparison, self.confirmed_pairs)
+                groups = tuple(self.comparison.get('groups', ('A', 'B')))
+                group_rankings = {
+                    group: ranked.loc[ranked['group'].eq(group)].copy()
+                    for group in groups
+                }
+                self.summary.SetValue(
+                    format_comparative_top_transitions(group_rankings, groups=groups) +
+                    f'\nConfirmed transition rankings saved in: {self.output_folder}'
+                )
+                if self.output_folder:
+                    destination = Path(self.output_folder)
+                    destination.mkdir(parents=True, exist_ok=True)
+                    ranked.to_csv(destination / 'group_top_5_transitions.csv', index=False)
+                    for index, group in enumerate(groups, 1):
+                        group_rankings[group].to_csv(
+                            destination / f'group_{index}_top_5_transitions.csv',
+                            index=False,
+                        )
+            else:
+                self.summary.SetValue(
+                    'No transitions confirmed. Select transitions to generate Top 5 summaries.'
+                )
+            
+            if self.confirmed_pairs and self.output_folder:
+                try:
+                    heatmap_path = export_comparative_transition_heatmap(
+                        behaviors=behaviors,
+                        matrices=matrices,
+                        confirmed_pairs=self.confirmed_pairs,
+                        output_folder=self.output_folder,
+                        filename='selected_transition_heatmaps.png',
+                        dpi=200,
+                    )
+
+                    if heatmap_path is not None:
+                        self.summary.AppendText(
+                            f'\n\nComparative heatmap saved in:\n'
+                            f'{heatmap_path.resolve()}\n'
+                        )
+
+                except Exception as exc:
+                    wx.MessageBox(
+                        f'Heatmap export failed:\n{exc}',
+                        'Heatmap Export Error',
+                        wx.OK | wx.ICON_ERROR,
+                    )
+
+            if self.confirmed_pairs:
+                self.selection_label.SetLabel(
+                    f'Confirmed {len(self.confirmed_pairs)} transitions. '
+                    'Click "Select and confirm transitions" to review or edit.'
+                )
+            else:
+                self.selection_label.SetLabel(
+                    'No transitions selected. Reopen the selection dialog.'
+                )
+
+        finally:
+            dialog.Destroy()
+            self.update_actions()
+
+    def change_difference_direction(self, event):
+        from .comparative_transition_analysis import set_difference_direction, export_signed_differences
+        direction = 'A-B' if self.direction_choice.GetSelection() == 0 else 'B-A'
+        if self.comparison is None:
+            self.difference_direction = direction
+            return
+        try:
+            updated = set_difference_direction(self.comparison, direction)
+        except Exception as exc:
+            self.direction_choice.SetSelection(0 if self.difference_direction == 'A-B' else 1)
+            wx.MessageBox(str(exc), 'Error', wx.OK | wx.ICON_ERROR)
+            return
+        self.comparison = updated
+        self.difference_direction = direction
+        label = updated['difference_direction_label']
+        self.summary.AppendText(f'\nDisplay difference: {label}. Statistical contrast unchanged.\n')
+        if self.output_folder:
+            try:
+                export_signed_differences(updated, self.output_folder)
+                if self.confirmed_pairs:
+                    matrices = [(f'Group {group}', updated['probability_matrices'][group]) for group in updated['groups']]
+                    matrices.append((f'Difference ({label})', updated['difference_matrix']))
+                    path = export_comparative_transition_heatmap(
+                        behaviors=updated['behaviors'], matrices=matrices,
+                        confirmed_pairs=self.confirmed_pairs, output_folder=self.output_folder,
+                        filename='selected_transition_heatmaps.png', dpi=200)
+                    if path is not None:
+                        self.summary.AppendText(f'\nComparative heatmap saved in:\n{path.resolve()}\n')
+            except Exception as exc:
+                wx.MessageBox(f'Display updated but export failed; files may be stale:\n{exc}', 'Export Error', wx.OK | wx.ICON_ERROR)
+
+    def run_statistics(self, event):
+        from .comparative_transition_analysis import build_two_group_statistics, build_confirmed_statistics_specs
+        if self.comparison is None or not self.confirmed_pairs:
+            wx.MessageBox('Confirm at least one transition first.', 'Missing selection', wx.OK | wx.ICON_ERROR)
+            return
+        options = self.TRANSITION_METRICS + self.BEHAVIOR_METRICS + self.ANIMAL_METRICS
+        dialog = wx.MultiChoiceDialog(self, 'Choose statistics for the confirmed transitions.',
+                                      'Select Statistics', choices=[label for label, _ in options])
+        try:
+            if dialog.ShowModal() != wx.ID_OK:
+                return
+            metrics = [options[i][1] for i in dialog.GetSelections()]
+        finally:
+            dialog.Destroy()
+        if not metrics:
+            wx.MessageBox('Select at least one statistic.', 'Missing statistics', wx.OK | wx.ICON_WARNING)
+            return
+        behaviors = None
+        if any(metric in dict(self.BEHAVIOR_METRICS).values() for metric in metrics):
+            available = list(dict.fromkeys(b for pair in self.confirmed_pairs for b in pair))
+            dialog = wx.MultiChoiceDialog(self, 'Select behaviors for bout-duration tests.',
+                                          'Select Behaviors', choices=available)
+            try:
+                dialog.SetSelections(list(range(len(available))))
+                if dialog.ShowModal() != wx.ID_OK:
+                    return
+                behaviors = [available[i] for i in dialog.GetSelections()]
+            finally:
+                dialog.Destroy()
+            if not behaviors:
+                wx.MessageBox('Select at least one behavior.', 'Missing behaviors', wx.OK | wx.ICON_WARNING)
+                return
+        try:
+            specs = build_confirmed_statistics_specs(self.confirmed_pairs, metrics, behaviors)
+            result = build_two_group_statistics(self.comparison, specs, output_folder=self.output_folder)
+            self.statistics_summary = result
+            frame = result['results']
+            testable = int(frame['testable'].sum()) if not frame.empty else 0
+            self.summary.AppendText(
+                f'\nSTATISTICS (Group A - Group B)\nConfirmed transitions: {len(self.confirmed_pairs)}'
+                f'\nSelected metrics: {", ".join(metrics)}'
+                f'\nMeasurements: {len(frame)}; testable: {testable}'
+                f'\nSaved in: {self.output_folder}\n')
+            for row in frame.loc[~frame['testable']].itertuples():
+                self.summary.AppendText(f'Not testable: {row.selection_label}: {row.non_testable_reason}\n')
+            if frame['non_testable_reason'].str.contains('incompatible_fps', na=False).any():
+                self.summary.AppendText('Switching rates are not directly comparable across incompatible frame rates.\n')
+            wx.MessageBox('Statistics complete. Check the output folder for CSV results.', 'Done', wx.OK | wx.ICON_INFORMATION)
+        except Exception as exc:
+            wx.MessageBox(f'Statistical analysis failed:\n{exc}', 'Error', wx.OK | wx.ICON_ERROR)
