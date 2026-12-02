@@ -415,65 +415,98 @@ class PanelLv1_TrainingModule(wx.Panel):
 	def display_window(self):
 
 		panel = self
-		boxsizer=wx.BoxSizer(wx.VERTICAL)
-		boxsizer.Add(0,60,0)
+		root=wx.BoxSizer(wx.VERTICAL)
+		root.AddStretchSpacer(2)
+
+		columns=wx.BoxSizer(wx.HORIZONTAL)
+
+		left=wx.BoxSizer(wx.VERTICAL)
+		left_heading=wx.StaticText(panel,label='Detection && Tracking')
+		left_font=left_heading.GetFont()
+		left_font.MakeBold()
+		left_heading.SetFont(left_font)
+		left.Add(left_heading,0,wx.ALIGN_CENTER|wx.BOTTOM,10)
 
 		button_generateimages=wx.Button(panel,label='Generate Image Examples',size=(300,40))
 		button_generateimages.Bind(wx.EVT_BUTTON,self.generate_images)
 		wx.Button.SetToolTip(button_generateimages,'Extract frames from videos for annotating animals / objects in them so that they can be used to train a Detector to detect animals / objects of your interest. See Extended Guide for how to select images to annotate.')
-		boxsizer.Add(button_generateimages,0,wx.ALIGN_CENTER,10)
-		boxsizer.Add(0,5,0)
+		left.Add(button_generateimages,0,wx.ALIGN_CENTER,10)
+		left.Add(0,5,0)
 
 		link_annotate=create_hyperlink(panel,'\nAnnotate images with EZannot\n','https://github.com/yujiahu415/EZannot')
-		boxsizer.Add(link_annotate,0,wx.ALIGN_CENTER,10)
-		boxsizer.Add(0,5,0)
+		left.Add(link_annotate,0,wx.ALIGN_CENTER,10)
+		left.Add(0,5,0)
 
 		button_traindetectors=wx.Button(panel,label='Train Detectors',size=(300,40))
 		button_traindetectors.Bind(wx.EVT_BUTTON,self.train_detectors)
 		wx.Button.SetToolTip(button_traindetectors,'There are two detection methods in LabGym, the Detector-based method is more versatile (useful in any recording conditions and complex interactive behaviors) but slower than the other background subtraction-based method (requires static background and stable illumination in videos).')
-		boxsizer.Add(button_traindetectors,0,wx.ALIGN_CENTER,10)
-		boxsizer.Add(0,5,0)
+		left.Add(button_traindetectors,0,wx.ALIGN_CENTER,10)
+		left.Add(0,5,0)
 
 		button_testdetectors=wx.Button(panel,label='Test Detectors',size=(300,40))
 		button_testdetectors.Bind(wx.EVT_BUTTON,self.test_detectors)
 		wx.Button.SetToolTip(button_testdetectors,'Test trained Detectors on the annotated ground-truth image dataset (similar to the image dataset used for training a Detector).')
-		boxsizer.Add(button_testdetectors,0,wx.ALIGN_CENTER,10)
-		boxsizer.Add(0,50,0)
+		left.Add(button_testdetectors,0,wx.ALIGN_CENTER,10)
+
+		right=wx.BoxSizer(wx.VERTICAL)
+		right_heading=wx.StaticText(panel,label='Behavior Classification')
+		right_font=right_heading.GetFont()
+		right_font.MakeBold()
+		right_heading.SetFont(right_font)
+		right.Add(right_heading,0,wx.ALIGN_CENTER|wx.BOTTOM,10)
 
 		button_generatebehaviorexamples=wx.Button(panel,label='Generate Behavior Examples',size=(300,40))
 		button_generatebehaviorexamples.Bind(wx.EVT_BUTTON,self.generate_behaviorexamples)
 		wx.Button.SetToolTip(button_generatebehaviorexamples,'Generate behavior examples for sorting them so that they can be used to teach a Categorizer to recognize behaviors defined by you.')
-		boxsizer.Add(button_generatebehaviorexamples,0,wx.ALIGN_CENTER,10)
-		boxsizer.Add(0,5,0)
+		right.Add(button_generatebehaviorexamples,0,wx.ALIGN_CENTER,10)
+		right.Add(0,5,0)
 
 		button_sortbehaviorexamples=wx.Button(panel,label='Sort Behavior Examples',size=(300,40))
 		button_sortbehaviorexamples.Bind(wx.EVT_BUTTON,self.sort_behaviorexamples)
 		wx.Button.SetToolTip(button_sortbehaviorexamples,'Set shortcut keys for behavior categories to help sorting the behavior examples in an easier way. See Extended Guide for how to select and sort the behavior examples.')
-		boxsizer.Add(button_sortbehaviorexamples,0,wx.ALIGN_CENTER,10)
-		boxsizer.Add(0,5,0)
+		right.Add(button_sortbehaviorexamples,0,wx.ALIGN_CENTER,10)
+		right.Add(0,5,0)
 
 		button_traincategorizers=wx.Button(panel,label='Train Categorizers',size=(300,40))
 		button_traincategorizers.Bind(wx.EVT_BUTTON,self.train_categorizers)
 		wx.Button.SetToolTip(button_traincategorizers,'Customize a Categorizer and use the sorted behavior examples to train it so that it can recognize the behaviors of your interest during analysis.')
-		boxsizer.Add(button_traincategorizers,0,wx.ALIGN_CENTER,10)
-		boxsizer.Add(0,5,0)
+		right.Add(button_traincategorizers,0,wx.ALIGN_CENTER,10)
+		right.Add(0,5,0)
 
 		button_testcategorizers=wx.Button(panel,label='Test Categorizers',size=(300,40))
 		button_testcategorizers.Bind(wx.EVT_BUTTON,self.test_categorizers)
 		wx.Button.SetToolTip(button_testcategorizers,'Test trained Categorizers on the sorted ground-truth behavior examples (similar to the behavior examples used for training a Categorizer).')
-		boxsizer.Add(button_testcategorizers,0,wx.ALIGN_CENTER,10)
-		boxsizer.Add(0,5,0)
+		right.Add(button_testcategorizers,0,wx.ALIGN_CENTER,10)
 
-		button_categorizerlibrary=wx.Button(panel,label='Categorizer Library',size=(300,40))
+		right.Add(wx.StaticLine(panel,size=(300,-1)),0,wx.ALIGN_CENTER|wx.TOP|wx.BOTTOM,16)
+
+		button_categorizerlibrary=wx.Button(panel,label='Categorizer Library',size=(260,40))
 		button_categorizerlibrary.Bind(wx.EVT_BUTTON,self.open_categorizer_library)
 		wx.Button.SetToolTip(button_categorizerlibrary,'View the Categorizers in the LabGym models folder, see their behaviors and settings, and export or rename them.')
-		boxsizer.Add(button_categorizerlibrary,0,wx.ALIGN_CENTER,10)
-		boxsizer.Add(0,50,0)
+		right.Add(button_categorizerlibrary,0,wx.ALIGN_CENTER,10)
 
-		panel.SetSizer(boxsizer)
+		columns.Add(left,1,wx.ALIGN_TOP|wx.EXPAND|wx.ALL,10)
+		columns.Add(right,1,wx.ALIGN_TOP|wx.EXPAND|wx.ALL,10)
+		root.Add(columns,0,wx.EXPAND)
+		root.AddStretchSpacer(3)
+
+		self._training_columns=columns
+		self._training_columns_narrow=False
+		panel.Bind(wx.EVT_SIZE,self._on_training_module_size)
+
+		panel.SetSizer(root)
 
 		self.Centre()
 		self.Show(True)
+
+	def _on_training_module_size(self,event):
+		"""Stack the workflow columns when the panel is too narrow for side-by-side labels."""
+		narrow=self.GetClientSize().width < 680
+		if narrow!=self._training_columns_narrow:
+			self._training_columns_narrow=narrow
+			self._training_columns.SetOrientation(wx.VERTICAL if narrow else wx.HORIZONTAL)
+			self.Layout()
+		event.Skip()
 
 	def generate_images(self,event):
 		"""Open the Generate Image Examples panel."""

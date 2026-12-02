@@ -1,4 +1,4 @@
-"""Training Module single-column structure and diagnostic copy contracts."""
+"""Training Module two-column structure and diagnostic copy contracts."""
 
 from pathlib import Path
 
@@ -11,34 +11,42 @@ from LabGym.gui_categorizer import (
 )
 
 
-APPROVED_ORDER = (
+DETECTION_ORDER = (
 	'Generate Image Examples',
 	'Annotate images with EZannot',
 	'Train Detectors',
 	'Test Detectors',
+)
+
+CLASSIFICATION_ORDER = (
 	'Generate Behavior Examples',
 	'Sort Behavior Examples',
 	'Train Categorizers',
 	'Test Categorizers',
+	'Categorizer Library',
 )
 
 
-def test_training_module_source_has_single_column_bindings():
+def test_training_module_source_has_two_column_bindings():
 	src = Path(__file__).resolve().parents[2] / 'LabGym' / 'gui_main.py'
 	text = src.read_text(encoding='utf-8')
 	start = text.index('class PanelLv1_TrainingModule')
 	end = text.index('class PanelLv1_AnalysisModule')
 	body = text[start:end]
+	assert "label='Detection && Tracking'" in body
+	assert 'Behavior Classification' in body
 	assert 'ACTION_LABELS' not in body
 	assert 'Detector Pipeline' not in body
 	assert 'Categorizer Pipeline' not in body
-	assert 'divider_line' not in body
-	assert 'columns_sizer' not in body
-	for label in APPROVED_ORDER:
+	positions = []
+	for label in DETECTION_ORDER + CLASSIFICATION_ORDER:
 		if label.startswith('Annotate'):
-			assert 'Annotate images with EZannot' in body
+			positions.append(body.index('Annotate images with EZannot'))
 		else:
-			assert f"label='{label}'" in body
+			needle = f"label='{label}'"
+			assert needle in body
+			positions.append(body.index(needle))
+	assert positions == sorted(positions)
 	for handler in (
 		'generate_images',
 		'train_detectors',
@@ -47,6 +55,7 @@ def test_training_module_source_has_single_column_bindings():
 		'sort_behaviorexamples',
 		'train_categorizers',
 		'test_categorizers',
+		'open_categorizer_library',
 	):
 		assert f'self.{handler}' in body
 
