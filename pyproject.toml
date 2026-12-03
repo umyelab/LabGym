@@ -35,7 +35,7 @@ dependencies=[
     'torchaudio',
     'PyYAML',
     'tomli',
-    'reportlab>=5.0.0',
+    'reportlab>=5.0.0,<5.1',
     'Pillow>=7.1',
     'matplotlib',
     'pycocotools>=2.0.2',
@@ -55,6 +55,8 @@ dependencies=[
     'six',
     'pyobjc-framework-Cocoa;platform_system=="Darwin"',
     'pytest',
+    'scipy>=1.10,<1.14',
+    'statsmodels>=0.14.0,<0.15',
 ]
 requires-python='>=3.9,<3.11'
 readme='README.md'
@@ -77,6 +79,7 @@ Issues='http://github.com/umyelab/LabGym/issues'
 
 [project.scripts]
 LabGym='LabGym.__main__:main'
+labgym-cli='LabGym.cli:main'
 
 [tool.pdm]
 distribution=true
