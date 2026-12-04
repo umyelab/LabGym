@@ -33,6 +33,7 @@ EXTRAS_WX_URL = "https://extras.wxpython.org/wxPython4/extras/linux/gtk3/ubuntu-
 # fixture to this list.
 MACOS_REAL_APP_TEST_FILES = (
 	"LabGym/tests/test_categorizer_class_mismatch.py",
+	"LabGym/tests/test_categorizer_library_gui.py",
 	"LabGym/tests/test_diagnostics_cm_colors.py",
 	"LabGym/tests/test_interactive_results_checkbox.py",
 	"LabGym/tests/test_triage_guards.py",

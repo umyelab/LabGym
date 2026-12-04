@@ -30,11 +30,13 @@ logger.debug('loading %s', __file__)
 # Related third party imports.
 import wx
 import wx.aui
+import wx.dataview
 import wx.html
 import webbrowser
 
 # Local application/library specific imports.
 from LabGym import __version__
+from LabGym import categorizer_library
 from .gui_appearance import select_for_appearance
 from .gui_utils import (
 	add_or_select_notebook_page,
@@ -51,6 +53,231 @@ from .gui_preprocessor import PanelLv2_ProcessVideos,PanelLv2_DrawMarkers
 from .gui_analyzer import PanelLv2_AnalyzeBehaviors,PanelLv2_MineResults,PanelLv2_PlotBehaviors,PanelLv2_CalculateDistances, PanelLv2_StateTransitionMap, PanelLv2_ComparativeTransitionAnalysis
 from LabGym import selftest
 
+
+
+def open_categorizer_library(parent):
+	"""Show the Categorizer Library for the configured models folder.
+
+	Every entry point calls this, so they all open the same library.
+	The first release has one entry point, in the Training Module.
+	"""
+	from LabGym import config
+	models_dir=config.get_config()['models']
+	dlg=CategorizerLibraryDialog(parent,models_dir)
+	dlg.ShowModal()
+	dlg.Destroy()
+
+
+class CategorizerLibraryDialog(wx.Dialog):
+
+	def __init__(self, parent, models_dir):
+		super().__init__(parent, title='Categorizer Library',
+		                 style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER,
+		                 size=(1100, 620))
+		self._library = categorizer_library.CategorizerLibrary(models_dir)
+		self._dvlc_names = []  # model names of the rows currently in the list
+		self._populating = False  # list events are ignored while rows are rebuilt
+		self._build_ui()
+		self._refresh()
+		self.Centre()
+
+	def _build_ui(self):
+		vs = wx.BoxSizer(wx.VERTICAL)
+
+		toolbar = wx.BoxSizer(wx.HORIZONTAL)
+		self._btn_refresh = wx.Button(self, label='Refresh')
+		self._btn_reveal = wx.Button(self, label='Reveal Location')
+		self._btn_export = wx.Button(self, label='Export...')
+		self._btn_rename = wx.Button(self, label='Rename...')
+		self._btn_refresh.SetToolTip('Scan the models folder again.')
+		self._btn_reveal.SetToolTip('Show the selected Categorizer folder in your file manager.')
+		self._btn_export.SetToolTip('Copy the checked Categorizers (or the selected one, if none are checked) to another folder.')
+		self._btn_rename.SetToolTip('Rename the selected Categorizer folder.')
+		self._btn_refresh.Bind(wx.EVT_BUTTON, self._on_refresh)
+		self._btn_reveal.Bind(wx.EVT_BUTTON, self._on_reveal)
+		self._btn_export.Bind(wx.EVT_BUTTON, self._on_export)
+		self._btn_rename.Bind(wx.EVT_BUTTON, self._on_rename)
+		for btn in (self._btn_refresh, self._btn_reveal, self._btn_export):
+			toolbar.Add(btn, 0, wx.RIGHT, 6)
+		toolbar.Add(self._btn_rename, 0)
+		vs.Add(toolbar, 0, wx.ALL, 10)
+
+		body = wx.BoxSizer(wx.HORIZONTAL)
+
+		list_col = wx.BoxSizer(wx.VERTICAL)
+		self._dvlc = wx.dataview.DataViewListCtrl(
+			self, style=wx.dataview.DV_ROW_LINES | wx.dataview.DV_HORIZ_RULES)
+		self._dvlc.AppendToggleColumn('', width=36)
+		self._dvlc.AppendTextColumn('Name', width=170)
+		self._dvlc.AppendTextColumn('Network type', width=95)
+		self._dvlc.AppendTextColumn('Behaviors', width=230)
+		self._dvlc.AppendTextColumn('Behavior mode', width=130)
+		self._dvlc.AppendTextColumn('Status', width=85)
+		self._dvlc.Bind(wx.dataview.EVT_DATAVIEW_ITEM_VALUE_CHANGED,
+		                self._on_value_changed)
+		self._dvlc.Bind(wx.dataview.EVT_DATAVIEW_SELECTION_CHANGED,
+		                self._on_selection_changed)
+		list_col.Add(self._dvlc, 1, wx.EXPAND)
+
+		self._lbl_empty = wx.StaticText(self, label='No categorizers found.',
+		                                style=wx.ALIGN_CENTER)
+		self._lbl_empty.Hide()
+		list_col.Add(self._lbl_empty, 0, wx.ALIGN_CENTER | wx.TOP, 20)
+		body.Add(list_col, 3, wx.EXPAND | wx.RIGHT, 10)
+
+		details_box = wx.StaticBoxSizer(wx.VERTICAL, self, 'Details')
+		self._txt_details = wx.TextCtrl(
+			details_box.GetStaticBox(),
+			style=wx.TE_MULTILINE | wx.TE_READONLY | wx.TE_DONTWRAP)
+		details_box.Add(self._txt_details, 1, wx.EXPAND | wx.ALL, 4)
+		body.Add(details_box, 2, wx.EXPAND)
+
+		vs.Add(body, 1, wx.EXPAND | wx.LEFT | wx.RIGHT, 10)
+
+		lbl_available = wx.StaticText(self, label=categorizer_library.AVAILABLE_MEANING)
+		vs.Add(lbl_available, 0, wx.ALL, 10)
+
+		self.SetSizer(vs)
+		self._update_button_states()
+
+	def _refresh(self, event=None, select_name=None):
+		"""Rescan the models folder, keeping (or moving to) a selection."""
+		self._library.refresh(select_name)
+		self._populate()
+
+	def _populate(self):
+		"""Show the library's current models, keeping checked boxes by name.
+
+		Deleting and appending rows can fire selection and value-changed
+		events on some platforms (macOS in particular).  Those events are
+		ignored until the rebuild is finished, and _dvlc_names is only
+		replaced once its rows exist, so nothing reads a row that is not
+		there yet; on macOS that crashes the process.
+		"""
+		checked = {name for i, name in enumerate(self._visible_names())
+		           if self._dvlc.GetToggleValue(i, 0)}
+		cats = self._library.categorizers
+		selected = self._library.selected
+
+		self._populating = True
+		self.Freeze()
+		try:
+			self._dvlc.UnselectAll()
+			self._dvlc.DeleteAllItems()
+			self._dvlc_names = []
+			for cat in cats:
+				self._dvlc.AppendItem([cat.name in checked, *categorizer_library.list_row(cat)])
+			self._dvlc_names = [cat.name for cat in cats]
+			if selected is not None:
+				self._dvlc.SelectRow(cats.index(selected))
+			self._dvlc.Show(bool(cats))
+			self._lbl_empty.Show(not cats)
+			self.Layout()
+		finally:
+			self.Thaw()
+			self._populating = False
+
+		self._show_details()
+		self._update_button_states()
+
+	def _visible_names(self):
+		"""Model names of the rows that exist in the list right now."""
+		return self._dvlc_names[:self._dvlc.GetItemCount()]
+
+	def _on_selection_changed(self, event):
+		if self._populating:
+			return
+		row = self._dvlc.GetSelectedRow()
+		names = self._visible_names()
+		self._library.selected_name = names[row] if 0 <= row < len(names) else None
+		self._show_details()
+		self._update_button_states()
+
+	def _on_value_changed(self, event):
+		if self._populating:
+			return
+		self._update_button_states()
+
+	def _show_details(self):
+		cat = self._library.selected
+		if cat is None:
+			self._txt_details.SetValue('Select a Categorizer to see its details.')
+		else:
+			self._txt_details.SetValue(categorizer_library.format_details(cat))
+			self._txt_details.SetInsertionPoint(0)
+
+	def _on_refresh(self, event):
+		self._refresh()
+
+	def _export_targets(self):
+		"""Checked models, or the selected model if none are checked."""
+		by_name = {cat.name: cat for cat in self._library.categorizers}
+		checked = [by_name[name] for i, name in enumerate(self._visible_names())
+		           if self._dvlc.GetToggleValue(i, 0) and name in by_name]
+		if checked:
+			return checked
+		selected = self._library.selected
+		return [selected] if selected is not None else []
+
+	def _update_button_states(self):
+		has_selection = self._library.selected is not None
+		self._btn_reveal.Enable(has_selection)
+		self._btn_rename.Enable(has_selection)
+		self._btn_export.Enable(bool(self._export_targets()))
+
+	# Prompts passed to the library's workflows.
+
+	def _error(self, message, caption):
+		wx.MessageBox(message, caption, wx.OK | wx.ICON_ERROR, self)
+
+	def _ask_yes_no(self, message, caption, icon):
+		with wx.MessageDialog(self, message, caption,
+		                      wx.YES_NO | wx.NO_DEFAULT | icon) as dlg:
+			return dlg.ShowModal() == wx.ID_YES
+
+	def _choose_export_folder(self):
+		with wx.DirDialog(self, 'Select destination folder') as dlg:
+			if dlg.ShowModal() != wx.ID_OK:
+				return None
+			path = dlg.GetPath()
+		wx.BeginBusyCursor()  # copying starts next; ended in _on_export
+		return path
+
+	def _ask_name(self, current_name, suggestion):
+		with wx.TextEntryDialog(self, f'New name for "{current_name}":',
+		                        'Rename Categorizer', suggestion) as dlg:
+			return dlg.GetValue() if dlg.ShowModal() == wx.ID_OK else None
+
+	def _on_reveal(self, event):
+		cat = self._library.selected
+		if cat is None:
+			return
+		try:
+			categorizer_library.reveal_location(cat.path)
+		except categorizer_library.LibraryActionError as e:
+			self._error(str(e), 'Reveal Location')
+
+	def _on_export(self, event):
+		try:
+			result = self._library.export(
+				self._export_targets(),
+				confirm=lambda m: self._ask_yes_no(m, 'Export Incomplete Categorizers', wx.ICON_WARNING),
+				choose_destination=self._choose_export_folder)
+		finally:
+			if wx.IsBusy():
+				wx.EndBusyCursor()
+		if result is None:
+			return
+		icon = wx.ICON_WARNING if result.failed else wx.ICON_INFORMATION
+		wx.MessageBox(result.summary(), result.caption, wx.OK | icon, self)
+
+	def _on_rename(self, event):
+		self._library.rename_selected(
+			ask_name=self._ask_name,
+			confirm=lambda m: self._ask_yes_no(m, 'Confirm Rename', wx.ICON_QUESTION),
+			show_error=lambda m: self._error(m, 'Rename Categorizer'))
+		# The library rescans itself after a rename attempt.
+		self._populate()
 
 
 class InitialPanel(wx.Panel):
@@ -188,59 +415,98 @@ class PanelLv1_TrainingModule(wx.Panel):
 	def display_window(self):
 
 		panel = self
-		boxsizer=wx.BoxSizer(wx.VERTICAL)
-		boxsizer.Add(0,60,0)
+		root=wx.BoxSizer(wx.VERTICAL)
+		root.AddStretchSpacer(2)
+
+		columns=wx.BoxSizer(wx.HORIZONTAL)
+
+		left=wx.BoxSizer(wx.VERTICAL)
+		left_heading=wx.StaticText(panel,label='Detection && Tracking')
+		left_font=left_heading.GetFont()
+		left_font.MakeBold()
+		left_heading.SetFont(left_font)
+		left.Add(left_heading,0,wx.ALIGN_CENTER|wx.BOTTOM,10)
 
 		button_generateimages=wx.Button(panel,label='Generate Image Examples',size=(300,40))
 		button_generateimages.Bind(wx.EVT_BUTTON,self.generate_images)
 		wx.Button.SetToolTip(button_generateimages,'Extract frames from videos for annotating animals / objects in them so that they can be used to train a Detector to detect animals / objects of your interest. See Extended Guide for how to select images to annotate.')
-		boxsizer.Add(button_generateimages,0,wx.ALIGN_CENTER,10)
-		boxsizer.Add(0,5,0)
+		left.Add(button_generateimages,0,wx.ALIGN_CENTER,10)
+		left.Add(0,5,0)
 
 		link_annotate=create_hyperlink(panel,'\nAnnotate images with EZannot\n','https://github.com/yujiahu415/EZannot')
-		boxsizer.Add(link_annotate,0,wx.ALIGN_CENTER,10)
-		boxsizer.Add(0,5,0)
+		left.Add(link_annotate,0,wx.ALIGN_CENTER,10)
+		left.Add(0,5,0)
 
 		button_traindetectors=wx.Button(panel,label='Train Detectors',size=(300,40))
 		button_traindetectors.Bind(wx.EVT_BUTTON,self.train_detectors)
 		wx.Button.SetToolTip(button_traindetectors,'There are two detection methods in LabGym, the Detector-based method is more versatile (useful in any recording conditions and complex interactive behaviors) but slower than the other background subtraction-based method (requires static background and stable illumination in videos).')
-		boxsizer.Add(button_traindetectors,0,wx.ALIGN_CENTER,10)
-		boxsizer.Add(0,5,0)
+		left.Add(button_traindetectors,0,wx.ALIGN_CENTER,10)
+		left.Add(0,5,0)
 
 		button_testdetectors=wx.Button(panel,label='Test Detectors',size=(300,40))
 		button_testdetectors.Bind(wx.EVT_BUTTON,self.test_detectors)
 		wx.Button.SetToolTip(button_testdetectors,'Test trained Detectors on the annotated ground-truth image dataset (similar to the image dataset used for training a Detector).')
-		boxsizer.Add(button_testdetectors,0,wx.ALIGN_CENTER,10)
-		boxsizer.Add(0,50,0)
+		left.Add(button_testdetectors,0,wx.ALIGN_CENTER,10)
+
+		right=wx.BoxSizer(wx.VERTICAL)
+		right_heading=wx.StaticText(panel,label='Behavior Classification')
+		right_font=right_heading.GetFont()
+		right_font.MakeBold()
+		right_heading.SetFont(right_font)
+		right.Add(right_heading,0,wx.ALIGN_CENTER|wx.BOTTOM,10)
 
 		button_generatebehaviorexamples=wx.Button(panel,label='Generate Behavior Examples',size=(300,40))
 		button_generatebehaviorexamples.Bind(wx.EVT_BUTTON,self.generate_behaviorexamples)
 		wx.Button.SetToolTip(button_generatebehaviorexamples,'Generate behavior examples for sorting them so that they can be used to teach a Categorizer to recognize behaviors defined by you.')
-		boxsizer.Add(button_generatebehaviorexamples,0,wx.ALIGN_CENTER,10)
-		boxsizer.Add(0,5,0)
+		right.Add(button_generatebehaviorexamples,0,wx.ALIGN_CENTER,10)
+		right.Add(0,5,0)
 
 		button_sortbehaviorexamples=wx.Button(panel,label='Sort Behavior Examples',size=(300,40))
 		button_sortbehaviorexamples.Bind(wx.EVT_BUTTON,self.sort_behaviorexamples)
 		wx.Button.SetToolTip(button_sortbehaviorexamples,'Set shortcut keys for behavior categories to help sorting the behavior examples in an easier way. See Extended Guide for how to select and sort the behavior examples.')
-		boxsizer.Add(button_sortbehaviorexamples,0,wx.ALIGN_CENTER,10)
-		boxsizer.Add(0,5,0)
+		right.Add(button_sortbehaviorexamples,0,wx.ALIGN_CENTER,10)
+		right.Add(0,5,0)
 
 		button_traincategorizers=wx.Button(panel,label='Train Categorizers',size=(300,40))
 		button_traincategorizers.Bind(wx.EVT_BUTTON,self.train_categorizers)
 		wx.Button.SetToolTip(button_traincategorizers,'Customize a Categorizer and use the sorted behavior examples to train it so that it can recognize the behaviors of your interest during analysis.')
-		boxsizer.Add(button_traincategorizers,0,wx.ALIGN_CENTER,10)
-		boxsizer.Add(0,5,0)
+		right.Add(button_traincategorizers,0,wx.ALIGN_CENTER,10)
+		right.Add(0,5,0)
 
 		button_testcategorizers=wx.Button(panel,label='Test Categorizers',size=(300,40))
 		button_testcategorizers.Bind(wx.EVT_BUTTON,self.test_categorizers)
 		wx.Button.SetToolTip(button_testcategorizers,'Test trained Categorizers on the sorted ground-truth behavior examples (similar to the behavior examples used for training a Categorizer).')
-		boxsizer.Add(button_testcategorizers,0,wx.ALIGN_CENTER,10)
-		boxsizer.Add(0,50,0)
+		right.Add(button_testcategorizers,0,wx.ALIGN_CENTER,10)
 
-		panel.SetSizer(boxsizer)
+		right.Add(wx.StaticLine(panel,size=(300,-1)),0,wx.ALIGN_CENTER|wx.TOP|wx.BOTTOM,16)
+
+		button_categorizerlibrary=wx.Button(panel,label='Categorizer Library',size=(260,40))
+		button_categorizerlibrary.Bind(wx.EVT_BUTTON,self.open_categorizer_library)
+		wx.Button.SetToolTip(button_categorizerlibrary,'View the Categorizers in the LabGym models folder, see their behaviors and settings, and export or rename them.')
+		right.Add(button_categorizerlibrary,0,wx.ALIGN_CENTER,10)
+
+		columns.Add(left,1,wx.ALIGN_TOP|wx.EXPAND|wx.ALL,10)
+		columns.Add(right,1,wx.ALIGN_TOP|wx.EXPAND|wx.ALL,10)
+		root.Add(columns,0,wx.EXPAND)
+		root.AddStretchSpacer(3)
+
+		self._training_columns=columns
+		self._training_columns_narrow=False
+		panel.Bind(wx.EVT_SIZE,self._on_training_module_size)
+
+		panel.SetSizer(root)
 
 		self.Centre()
 		self.Show(True)
+
+	def _on_training_module_size(self,event):
+		"""Stack the workflow columns when the panel is too narrow for side-by-side labels."""
+		narrow=self.GetClientSize().width < 680
+		if narrow!=self._training_columns_narrow:
+			self._training_columns_narrow=narrow
+			self._training_columns.SetOrientation(wx.VERTICAL if narrow else wx.HORIZONTAL)
+			self.Layout()
+		event.Skip()
 
 	def generate_images(self,event):
 		"""Open the Generate Image Examples panel."""
@@ -276,6 +542,10 @@ class PanelLv1_TrainingModule(wx.Panel):
 		"""Open the Test Categorizers panel."""
 		title = 'Test Categorizers'
 		add_or_select_notebook_page(self.notebook, lambda: PanelLv2_TestCategorizers(self.notebook), title)
+
+	def open_categorizer_library(self,event):
+		"""Open the Categorizer Library dialog."""
+		open_categorizer_library(self)
 
 
 class PanelLv1_AnalysisModule(wx.Panel):
